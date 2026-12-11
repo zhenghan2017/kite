@@ -153,7 +153,7 @@ function DiffLinesView({ diff }: { diff: string }) {
   );
 }
 
-/** Zoomable (pinch + double-tap) & swipeable (prev/next) mobile image viewer */
+/** Crisp mobile image viewer: native-width scrolling for tall images + true layout-width zoom */
 function ZoomableImageStage({
   src,
   alt,
@@ -172,17 +172,36 @@ function ZoomableImageStage({
   onNext: () => void;
 }) {
   const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [natSize, setNatSize] = useState<{ w: number; h: number } | null>(null);
+  const [fitMode, setFitMode] = useState<'width' | 'contain'>('contain');
+  const [pinching, setPinching] = useState(false);
+  const scrollBoxRef = useRef<HTMLDivElement | null>(null);
   const lastTapRef = useRef(0);
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartScaleRef = useRef(1);
-  const panStartRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     setScale(1);
-    setOffset({ x: 0, y: 0 });
+    setNatSize(null);
+    setFitMode('contain');
+    if (scrollBoxRef.current) {
+      scrollBoxRef.current.scrollTo({ top: 0, left: 0 });
+    }
   }, [src]);
+
+  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
+    if (w > 0 && h > 0) {
+      setNatSize({ w, h });
+      // Auto-switch tall screenshots / long articles to crisp full-width vertical scroll mode
+      if (h / w > 1.55) {
+        setFitMode('width');
+      }
+    }
+  };
 
   const getTouchDist = (t1: React.Touch, t2: React.Touch) =>
     Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -192,7 +211,7 @@ function ZoomableImageStage({
       pinchStartDistRef.current = getTouchDist(e.touches[0], e.touches[1]);
       pinchStartScaleRef.current = scale;
       swipeStartRef.current = null;
-      panStartRef.current = null;
+      setPinching(true);
       return;
     }
     if (e.touches.length === 1) {
@@ -200,23 +219,14 @@ function ZoomableImageStage({
       const now = Date.now();
       if (now - lastTapRef.current < 280) {
         lastTapRef.current = 0;
-        if (scale > 1.05) {
-          setScale(1);
-          setOffset({ x: 0, y: 0 });
-        } else {
-          setScale(2.2);
-          setOffset({ x: 0, y: 0 });
-        }
+        setScale((prev) => (prev > 1.05 ? 1 : 2));
         return;
       }
       lastTapRef.current = now;
-
-      if (scale > 1.05) {
-        panStartRef.current = { x: t.clientX, y: t.clientY, ox: offset.x, oy: offset.y };
-        swipeStartRef.current = null;
-      } else {
+      if (scale <= 1.05) {
         swipeStartRef.current = { x: t.clientX, y: t.clientY };
-        panStartRef.current = null;
+      } else {
+        swipeStartRef.current = null;
       }
     }
   };
@@ -225,28 +235,23 @@ function ZoomableImageStage({
     if (e.touches.length === 2 && pinchStartDistRef.current) {
       e.preventDefault();
       const dist = getTouchDist(e.touches[0], e.touches[1]);
-      const next = Math.max(1, Math.min(4, pinchStartScaleRef.current * (dist / pinchStartDistRef.current)));
+      const next = Math.max(1, Math.min(5, pinchStartScaleRef.current * (dist / pinchStartDistRef.current)));
       setScale(next);
-      if (next <= 1.02) setOffset({ x: 0, y: 0 });
-      return;
-    }
-    if (e.touches.length === 1 && panStartRef.current && scale > 1.05) {
-      e.preventDefault();
-      const t = e.touches[0];
-      const dx = t.clientX - panStartRef.current.x;
-      const dy = t.clientY - panStartRef.current.y;
-      setOffset({ x: panStartRef.current.ox + dx, y: panStartRef.current.oy + dy });
     }
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    pinchStartDistRef.current = null;
-    panStartRef.current = null;
+    if (e.touches.length < 2) {
+      pinchStartDistRef.current = null;
+      setPinching(false);
+    }
     if (swipeStartRef.current && e.changedTouches.length === 1 && scale <= 1.05) {
       const t = e.changedTouches[0];
       const dx = t.clientX - swipeStartRef.current.x;
       const dy = t.clientY - swipeStartRef.current.y;
-      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      const threshold = fitMode === 'width' ? 68 : 48;
+      const ratio = fitMode === 'width' ? 1.8 : 1.3;
+      if (Math.abs(dx) > threshold && Math.abs(dx) > Math.abs(dy) * ratio) {
         if (dx < 0 && hasNext) onNext();
         else if (dx > 0 && hasPrev) onPrev();
       }
@@ -254,34 +259,83 @@ function ZoomableImageStage({
     swipeStartRef.current = null;
   };
 
+  const useLayoutWidth = fitMode === 'width' || scale > 1.05;
+
   return (
     <div className="flex flex-col items-center">
       <div
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className="relative flex min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl border p-2"
+        className="relative w-full overflow-hidden rounded-xl border"
         style={{
           backgroundColor: 'var(--kite-terminal)',
           borderColor: 'var(--kite-border)',
-          touchAction: scale > 1.05 ? 'none' : 'pan-y',
         }}
       >
-        <img
-          src={src}
-          alt={alt}
-          draggable={false}
-          className="max-h-[60vh] w-auto max-w-full rounded-lg object-contain transition-transform duration-100"
+        {/* Top-right compact fit/zoom controls */}
+        <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5">
+          {scale > 1.05 && (
+            <button
+              type="button"
+              onClick={() => setScale(1)}
+              className="rounded-full bg-black/65 px-2.5 py-1 font-mono text-[11px] text-white backdrop-blur-sm active:opacity-70"
+            >
+              1×
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setScale(1);
+              setFitMode((m) => (m === 'width' ? 'contain' : 'width'));
+              scrollBoxRef.current?.scrollTo({ top: 0, left: 0 });
+            }}
+            className="rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm active:opacity-70"
+          >
+            {fitMode === 'width' ? '适应整图' : '适应宽度'}
+          </button>
+        </div>
+
+        {/* Scrollable crisp viewport: uses real layout width instead of GPU transform scale to avoid WebKit blur */}
+        <div
+          ref={scrollBoxRef}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          className={
+            useLayoutWidth
+              ? 'max-h-[75vh] w-full overflow-auto'
+              : 'flex min-h-[240px] max-h-[72vh] w-full items-center justify-center overflow-hidden p-2'
+          }
           style={{
-            transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+            touchAction: pinching ? 'none' : 'pan-x pan-y',
+            WebkitOverflowScrolling: 'touch',
           }}
-        />
+        >
+          <img
+            src={src}
+            alt={alt}
+            draggable={false}
+            onLoad={handleImageLoad}
+            className={
+              useLayoutWidth
+                ? 'block h-auto select-none'
+                : 'max-h-[70vh] w-auto max-w-full rounded-lg object-contain select-none'
+            }
+            style={
+              useLayoutWidth
+                ? {
+                    width: `${Math.round(scale * 100)}%`,
+                    maxWidth: 'none',
+                  }
+                : undefined
+            }
+          />
+        </div>
 
         {hasPrev && (
           <button
             type="button"
             onClick={onPrev}
-            className="absolute left-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:opacity-70"
+            className="absolute left-2 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm active:opacity-70"
             aria-label="上一张"
           >
             <ChevronLeft className="h-4 w-4" />
@@ -292,22 +346,24 @@ function ZoomableImageStage({
           <button
             type="button"
             onClick={onNext}
-            className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:opacity-70"
+            className="absolute right-2 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm active:opacity-70"
             aria-label="下一张"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
         )}
 
-        {(positionLabel || scale > 1.05) && (
-          <div className="pointer-events-none absolute bottom-2 right-2 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-0.5 font-mono text-[11px] text-white backdrop-blur-sm">
+        {(positionLabel || scale > 1.05 || natSize) && (
+          <div className="pointer-events-none absolute bottom-2 right-2 z-10 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-0.5 font-mono text-[11px] text-white backdrop-blur-sm">
             {scale > 1.05 && <span>{scale.toFixed(1)}×</span>}
+            {natSize && <span className="opacity-75">{natSize.w}×{natSize.h}</span>}
             {positionLabel && <span>{positionLabel}</span>}
           </div>
         )}
       </div>
       <p className="mt-2 text-center text-[11px]" style={{ color: 'var(--kite-muted)' }}>
-        双指或双击缩放{hasPrev || hasNext ? ' · 左右滑动切换' : ''} · 点下方存储图像
+        {fitMode === 'width' ? '上下滑动原分辨率浏览 · ' : ''}双指或双击缩放
+        {hasPrev || hasNext ? ' · 左右滑动切换' : ''}
       </p>
     </div>
   );
@@ -417,17 +473,22 @@ export function ArtifactsModal({
     };
   }, [selected, sessionId]);
 
+  const visibleArtifacts = useMemo(
+    () => artifacts.filter((a) => !a.committed),
+    [artifacts]
+  );
+
   const filtered = useMemo(() => {
-    return artifacts.filter((a) => {
+    return visibleArtifacts.filter((a) => {
       if (filter === 'media') return a.kind === 'image' || a.kind === 'video' || a.kind === 'audio';
       if (filter === 'docs') return a.kind === 'markdown' || a.kind === 'text' || a.kind === 'pdf';
       return true;
     });
-  }, [artifacts, filter]);
+  }, [visibleArtifacts, filter]);
 
   const allImages = useMemo(
-    () => artifacts.filter((a) => a.kind === 'image'),
-    [artifacts]
+    () => visibleArtifacts.filter((a) => a.kind === 'image'),
+    [visibleArtifacts]
   );
 
   const mediaImages = useMemo(
@@ -558,7 +619,7 @@ export function ArtifactsModal({
             </h3>
             {!selected && sessionTitle && (
               <div className="truncate text-[11px]" style={{ color: 'var(--kite-muted)' }}>
-                {sessionTitle} · {artifacts.length} 项产物
+                {sessionTitle} · {visibleArtifacts.length} 项产物
               </div>
             )}
           </div>
@@ -793,7 +854,7 @@ export function ArtifactsModal({
               style={{ backgroundColor: 'var(--kite-surface)' }}
             >
               {[
-                { id: 'all', label: `全部 (${artifacts.length})` },
+                { id: 'all', label: `全部 (${visibleArtifacts.length})` },
                 { id: 'media', label: '图片' },
                 { id: 'docs', label: '文档' },
                 { id: 'git', label: '改动' },
@@ -956,7 +1017,7 @@ export function ArtifactsModal({
                   </div>
                 )}
 
-                {loading && artifacts.length === 0 ? (
+                {loading && visibleArtifacts.length === 0 ? (
                   <div
                     className="rounded-xl py-10 text-center text-[13px]"
                     style={{ backgroundColor: 'var(--kite-surface)', color: 'var(--kite-muted)' }}

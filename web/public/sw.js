@@ -48,11 +48,19 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  // iOS WebKit does not honor `renotify: true` — reusing the same `tag` silently replaces
+  // an existing notification without alerting or waking the screen. Use a unique tag per event
+  // for completion/error alerts so every finished turn pops up reliably on lock screen.
+  const effectiveTag =
+    data.type === 'done' || data.type === 'error'
+      ? `${data.tag || 'kite-done'}-${data.timestamp || Date.now()}`
+      : data.tag;
+
   // Always call showNotification() to comply strictly with Apple Web Push userVisibleOnly policy
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
-      tag: data.tag,
+      tag: effectiveTag,
       icon: '/icon-192.png?v=3',
       badge: '/icon-192.png?v=3',
       renotify: true,

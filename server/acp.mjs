@@ -16,6 +16,65 @@ function buildCombinedModelId(configOptions) {
   return `${family}-${effort}`;
 }
 
+function normalizeStepStatus(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'done' || s === 'completed' || s === 'complete') return 'done';
+  if (s === 'in_progress' || s === 'running' || s === 'active') return 'in_progress';
+  if (s === 'failed' || s === 'error') return 'failed';
+  if (s === 'skipped' || s === 'cancelled' || s === 'canceled') return 'skipped';
+  return 'pending';
+}
+
+function normalizeTodoSteps(raw) {
+  if (!raw) return null;
+  let list = raw;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const title = String(item.title ?? item.content ?? item.text ?? '').trim();
+    if (!title) continue;
+    out.push({ title, status: normalizeStepStatus(item.status) });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function normalizeAskQuestions(raw) {
+  if (!raw) return null;
+  let list = raw;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const question = String(item.question ?? item.prompt ?? '').trim();
+    if (!question) continue;
+    const rawOpts = Array.isArray(item.options) ? item.options : [];
+    const options = rawOpts
+      .map((o) => (typeof o === 'string' ? o.trim() : String(o?.label ?? o?.value ?? '').trim()))
+      .filter(Boolean);
+    out.push({
+      question,
+      options,
+      isMultiSelect: Boolean(item.is_multi_select ?? item.isMultiSelect ?? false),
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
 function summarizeAcpToolCall(tc = {}) {
   const name = tc.name || tc.kind || 'tool';
   const title = typeof tc.title === 'string' && tc.title.trim() ? tc.title.trim() : '';
@@ -40,6 +99,8 @@ class AcpWorker extends EventEmitter {
     this.stdoutBuf = '';
     this.closed = false;
     this.ready = false;
+    this.pendingQuestion = null;
+    this._emittedQuestionId = null;
 
     this.meta = {
       model: null,
@@ -60,6 +121,7 @@ class AcpWorker extends EventEmitter {
       lastThoughtMessageId: null,
       liveStep: '',
       toolCalls: [],
+      steps: [],
       manualCancel: false,
       updatedAt: 0,
     };
@@ -361,10 +423,58 @@ class AcpWorker extends EventEmitter {
       return;
     }
 
+    if (kind === 'plan' && Array.isArray(update.entries)) {
+      const parsed = normalizeTodoSteps(update.entries);
+      if (parsed) {
+        this.liveState.steps = parsed;
+        this.liveState.updatedAt = Date.now();
+        this.emit('stream', this.getLiveSnapshot());
+      }
+      return;
+    }
+
     if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const id = update.toolCallId || `tc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const input = update.args || update.rawInput || {};
+      const toolName = String(update.name || '').toLowerCase();
+      const tcId = update.toolCallId || `tc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const tcStatus = update.status || 'in_progress';
+
+      if (toolName === 'update_steps' || toolName === 'todowrite' || input.steps || input.todos) {
+        const parsed = normalizeTodoSteps(input.steps ?? input.todos);
+        if (parsed) {
+          this.liveState.steps = parsed;
+        }
+      }
+
+      if (toolName === 'ask_question') {
+        if (tcStatus === 'completed' || tcStatus === 'failed') {
+          if (this.pendingQuestion) {
+            this.pendingQuestion = null;
+            this._emittedQuestionId = null;
+            this.emit('question_cleared', { kiteSessionId: this.kiteSessionId });
+          }
+        } else {
+          const parsedQuestions = normalizeAskQuestions(input.questions);
+          if (parsedQuestions) {
+            this.pendingQuestion = {
+              id: tcId,
+              questions: parsedQuestions,
+              createdAt: this.pendingQuestion?.id === tcId ? this.pendingQuestion.createdAt : Date.now(),
+            };
+            if (tcStatus === 'pending' && this._emittedQuestionId !== tcId) {
+              this._emittedQuestionId = tcId;
+              this.emit('question_request', {
+                kiteSessionId: this.kiteSessionId,
+                question: this.pendingQuestion,
+              });
+            }
+          }
+        }
+      }
+
+      const id = tcId;
       const summary = summarizeAcpToolCall(update);
-      const status = update.status || 'in_progress';
+      const status = tcStatus;
       const existing = this.liveState.toolCalls.find((t) => t.id === id);
       if (existing) {
         if (update.name) existing.name = update.name;
@@ -464,6 +574,7 @@ class AcpWorker extends EventEmitter {
       liveThought: this.liveState.liveThought,
       liveStep: this.liveState.liveStep,
       toolCalls: this.liveState.toolCalls.map((t) => ({ ...t })),
+      steps: (this.liveState.steps || []).map((s) => ({ ...s })),
       usage:
         this.meta.usageSize > 0
           ? { used: this.meta.usageUsed, size: this.meta.usageSize }
@@ -486,6 +597,7 @@ class AcpWorker extends EventEmitter {
       lastThoughtMessageId: null,
       liveStep: '',
       toolCalls: [],
+      steps: [],
       manualCancel: false,
       updatedAt: Date.now(),
     };
@@ -517,6 +629,7 @@ class AcpWorker extends EventEmitter {
         thoughtText,
         stopReason,
         usage: result?.usage || null,
+        pendingQuestion: this.pendingQuestion ? { ...this.pendingQuestion } : null,
         manualCancel: manualCancel || stopReason === 'cancelled',
         error: null,
       });
@@ -678,6 +791,8 @@ export class AcpManager extends EventEmitter {
       worker.on('turn_done', (evt) => this.emit('turn_done', evt));
       worker.on('meta_update', (evt) => this.emit('meta_update', evt));
       worker.on('permission_request', (evt) => this.emit('permission_request', evt));
+      worker.on('question_request', (evt) => this.emit('question_request', evt));
+      worker.on('question_cleared', (evt) => this.emit('question_cleared', evt));
       worker.on('worker_exit', (evt) => {
         if (this.workers.get(kiteSessionId) === worker) {
           this.workers.delete(kiteSessionId);

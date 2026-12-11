@@ -37,12 +37,14 @@ import type {
 } from './types';
 import { TerminalPane, type ConnState, type PaneViewMode } from './components/TerminalPane';
 import { ApprovalDrawer } from './components/ApprovalDrawer';
+import { QuestionDrawer } from './components/QuestionDrawer';
 import { InboxDrawer } from './components/InboxDrawer';
 import { NewSessionModal } from './components/NewSessionModal';
 import { ComposerBar } from './components/ComposerBar';
 import { SettingsModal } from './components/SettingsModal';
 import { UsageModal, getQuotaColor } from './components/UsageModal';
 import { ArtifactsModal, type ArtifactsTab } from './components/ArtifactsModal';
+import { matchArtifactByHref } from './components/MarkdownView';
 import { ResumeModal } from './components/ResumeModal';
 import { ModelPickerModal, resolveModelDisplay } from './components/ModelPickerModal';
 
@@ -459,7 +461,7 @@ export function App() {
   }, [usage]);
 
   const primaryArtifactCount = useMemo(
-    () => artifacts.filter((a) => a.category !== 'scratch').length,
+    () => artifacts.filter((a) => a.category !== 'scratch' && !a.committed).length,
     [artifacts]
   );
 
@@ -634,7 +636,7 @@ export function App() {
       refreshArtifacts(sid);
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [isAuthenticated, activeSession?.id, activeSession?.lastActivityAt, refreshArtifacts]);
+  }, [isAuthenticated, activeSession?.id, activeSession?.lastActivityAt, activeSession?.status, refreshArtifacts]);
 
   const handleOpenArtifacts = useCallback(
     (initialTab: ArtifactsTab = 'all', initialArtifact: SessionArtifact | null = null) => {
@@ -645,6 +647,29 @@ export function App() {
       refreshArtifacts(activeSession.id);
     },
     [activeSession?.id, refreshArtifacts]
+  );
+
+  const handleOpenLocalHref = useCallback(
+    async (href: string) => {
+      if (!activeSession?.id) return;
+      const localMatch = matchArtifactByHref(href, artifacts);
+      if (localMatch) {
+        handleOpenArtifacts('all', localMatch);
+        return;
+      }
+      try {
+        const res = await api.getArtifacts(activeSession.id);
+        const fresh = res.artifacts || [];
+        setArtifacts(fresh);
+        const freshMatch = matchArtifactByHref(href, fresh);
+        setArtifactsInitialTab('all');
+        setArtifactsInitialItem(freshMatch);
+        setArtifactsOpen(true);
+      } catch {
+        handleOpenArtifacts('all', null);
+      }
+    },
+    [activeSession?.id, artifacts, handleOpenArtifacts]
   );
 
   const handleResumeInNewWindow = async (conv: SavedConversation, cwd: string) => {
@@ -1125,8 +1150,14 @@ export function App() {
               sessionSummary={activeSession.lastSummary}
               sessionActivityAt={activeSession.lastActivityAt}
               optimisticPrompt={optimisticPrompts[activeSession.id] || null}
+              compactBottomBar={Boolean(
+                activeApproval ||
+                  activeSession.pendingQuestion ||
+                  (activeSession.queuedMessages && activeSession.queuedMessages.length > 0)
+              )}
               artifacts={artifacts}
               onSelectArtifact={(art) => handleOpenArtifacts('all', art)}
+              onOpenLocalHref={handleOpenLocalHref}
               onHandoffTerminal={handleHandoffTerminal}
               onChangeViewMode={setViewMode}
               onConnStateChange={setConnState}
@@ -1218,8 +1249,21 @@ export function App() {
           />
         )}
 
-        {/* Contextual Question Banner when agy triggers ask_question while user is in Reader mode */}
+        {/* Interactive Question Drawer for ACP ask_question */}
+        {!activeApproval && activeSession?.pendingQuestion && (
+          <QuestionDrawer
+            question={activeSession.pendingQuestion}
+            onSubmit={async (formatted) => {
+              await handleSendText(formatted);
+              clearKiteNotifications({ sessionId: activeSession.id, clearAll: false });
+            }}
+            onError={showToast}
+          />
+        )}
+
+        {/* Contextual Question Banner when tmux agy triggers ask_question while user is in Reader mode */}
         {!activeApproval &&
+          !activeSession?.pendingQuestion &&
           viewMode === 'reader' &&
           activeSession?.lastSummary?.startsWith('等待选择:') && (
             <button

@@ -546,7 +546,7 @@ app.post('/api/hooks/event', async (req, res) => {
           ? `Kite · 任务出错 (${session?.title || 'agy'})`
           : `Kite · 任务完成 (${session?.title || 'agy'})`,
         body: statusText,
-        tag: `stop-${session?.id || payload.conversationId || 'agy'}`,
+        tag: `stop-${session?.id || payload.conversationId || 'agy'}-${Date.now()}`,
         url: session ? `/?session=${session.id}` : '/',
         sessionId: session?.id || null,
         type: isError ? 'error' : 'done',
@@ -590,6 +590,7 @@ acpManager.on('stream', (snap) => {
     liveThought: snap.liveThought,
     liveStep: snap.liveStep,
     toolCalls: snap.toolCalls,
+    steps: snap.steps || [],
     usage: snap.usage,
     ts: snap.ts,
   });
@@ -659,6 +660,34 @@ acpManager.on('permission_request', async ({ kiteSessionId, acpSessionId, toolCa
   }
 });
 
+acpManager.on('question_request', async ({ kiteSessionId, question }) => {
+  const session = store.getSession(kiteSessionId);
+  if (!session || !question) return;
+  const firstQ = question.questions?.[0]?.question
+    ? String(question.questions[0].question).slice(0, 100)
+    : '需要你做出选择';
+  store.updateSession(session.id, {
+    status: 'idle',
+    pendingApproval: null,
+    pendingQuestion: question,
+    lastSummary: `等待回答: ${firstQ}`,
+  });
+  await sendPushNotification(config, {
+    title: `Kite · 等待回答 (${session.title || 'agy'})`,
+    body: firstQ,
+    tag: `question-${session.id}-${Date.now()}`,
+    url: `/?session=${session.id}`,
+    sessionId: session.id,
+    type: 'approval',
+  });
+});
+
+acpManager.on('question_cleared', ({ kiteSessionId }) => {
+  const session = store.getSession(kiteSessionId);
+  if (!session || !session.pendingQuestion) return;
+  store.updateSession(session.id, { pendingQuestion: null });
+});
+
 acpManager.on('turn_done', async (evt) => {
   const session = store.getSession(evt.kiteSessionId);
   if (!session) return;
@@ -672,6 +701,23 @@ acpManager.on('turn_done', async (evt) => {
 
   const isError = Boolean(evt.error) || evt.stopReason === 'error';
   const wasCancelled = Boolean(evt.manualCancel) || evt.stopReason === 'cancelled';
+  const activeQuestion = evt.pendingQuestion || session.pendingQuestion || null;
+
+  // If the turn paused cleanly because ask_question is awaiting user selection,
+  // keep pendingQuestion active, hold queued messages, and skip duplicate "task done" push.
+  if (!isError && !wasCancelled && activeQuestion) {
+    const firstQ = activeQuestion.questions?.[0]?.question
+      ? String(activeQuestion.questions[0].question).slice(0, 100)
+      : '需要你做出选择';
+    store.updateSession(session.id, {
+      status: 'idle',
+      pendingApproval: null,
+      pendingQuestion: activeQuestion,
+      lastSummary: `等待回答: ${firstQ}`,
+    });
+    return;
+  }
+
   const hasQueued = Array.isArray(session.queuedMessages) && session.queuedMessages.length > 0;
 
   // Auto-dispatch next queued message when turn completed cleanly without manual cancel/error
@@ -718,7 +764,7 @@ acpManager.on('turn_done', async (evt) => {
         ? `Kite · 任务出错 (${session.title || 'agy'})`
         : `Kite · 任务完成 (${session.title || 'agy'})`,
       body: statusText,
-      tag: `stop-${session.id}`,
+      tag: `stop-${session.id}-${Date.now()}`,
       url: `/?session=${session.id}`,
       sessionId: session.id,
       type: isError ? 'error' : 'done',
@@ -1119,7 +1165,11 @@ app.post('/api/sessions/:id/input', requireAuth, async (req, res) => {
       if (key) {
         if (key === 'C-c' || key === 'Escape') {
           acpManager.cancelTurn(session.id);
-          store.updateSession(session.id, { status: 'idle', lastSummary: '已中断' });
+          store.updateSession(session.id, {
+            status: 'idle',
+            pendingQuestion: null,
+            lastSummary: '已中断',
+          });
         }
         return res.json({ ok: true });
       }
@@ -1127,6 +1177,7 @@ app.post('/api/sessions/:id/input', requireAuth, async (req, res) => {
         const cleaned = text.trim();
         store.updateSession(session.id, {
           status: 'running',
+          pendingQuestion: null,
           lastSummary: cleaned.slice(0, 120),
         });
         await acpManager.sendPrompt(session, cleaned);
@@ -1206,6 +1257,7 @@ app.post('/api/sessions/:id/queue/:msgId/send-now', requireAuth, async (req, res
       }
       store.updateSession(session.id, {
         status: 'running',
+        pendingQuestion: null,
         lastSummary: item.text.slice(0, 120),
       });
       await acpManager.sendPrompt(session, item.text);
@@ -1215,6 +1267,7 @@ app.post('/api/sessions/:id/queue/:msgId/send-now', requireAuth, async (req, res
     if (!LOCAL_TUI_SLASH_RE.test(item.text)) {
       store.updateSession(session.id, {
         status: 'running',
+        pendingQuestion: null,
         lastSummary: item.text.slice(0, 120),
       });
     }
@@ -1395,7 +1448,7 @@ server.on('upgrade', (req, socket, head) => {
       if (session.backend === 'acp') {
         addReaderSubscriber(sessionId, ws);
         const snap = acpManager.getLiveState(sessionId);
-        if (snap && (snap.turnActive || snap.liveText || snap.liveThought || snap.toolCalls.length > 0)) {
+        if (snap && (snap.turnActive || snap.liveText || snap.liveThought || snap.toolCalls.length > 0 || (snap.steps && snap.steps.length > 0))) {
           ws.send(
             JSON.stringify({
               type: 'live_delta',
@@ -1403,6 +1456,7 @@ server.on('upgrade', (req, socket, head) => {
               liveThought: snap.liveThought,
               liveStep: snap.liveStep,
               toolCalls: snap.toolCalls,
+              steps: snap.steps || [],
               usage: snap.usage,
               ts: snap.ts,
             })

@@ -1,15 +1,66 @@
 import { useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy } from 'lucide-react';
 import { buildArtifactRawUrl } from '../api';
 import type { SessionArtifact } from '../types';
+
+function allowFileUrlTransform(url: string): string {
+  if (/^file:\/\//i.test(url)) return url;
+  return defaultUrlTransform(url);
+}
+
+export function isLocalFileHref(href: string): boolean {
+  return /^(file:\/\/|\/|~\/|\.\.?\/)/i.test(href.trim());
+}
+
+export function matchArtifactByHref(
+  rawSrc: string,
+  artifacts: SessionArtifact[]
+): SessionArtifact | null {
+  if (!rawSrc || artifacts.length === 0) return null;
+  let cleaned = rawSrc.trim().replace(/^file:\/\//i, '').split('#')[0].split('?')[0];
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    // keep raw path if malformed percent-encoding
+  }
+  const normalized = cleaned.replace(/\\/g, '/');
+  const base = normalized.split('/').pop() || '';
+
+  // 1. Exact path or ~/suffix match (highest precision when multiple files share a basename)
+  for (const a of artifacts) {
+    const dp = (a.displayPath || '').replace(/\\/g, '/');
+    if (!dp) continue;
+    if (normalized === dp) return a;
+    if (dp.startsWith('~/') && normalized.endsWith(dp.slice(1))) return a;
+    if (normalized.startsWith('~/') && dp.endsWith(normalized.slice(1))) return a;
+  }
+
+  // 2. Relative path suffix match (e.g. "../../assets/kite/kite-ui-main.png" -> "/assets/kite/kite-ui-main.png")
+  const relTail = normalized.replace(/^(\.\.?\/)+/, '');
+  if (relTail.includes('/')) {
+    for (const a of artifacts) {
+      const dp = (a.displayPath || '').replace(/\\/g, '/');
+      if (dp.endsWith(`/${relTail}`) || dp === relTail) return a;
+    }
+  }
+
+  // 3. Basename match
+  for (const a of artifacts) {
+    if (a.name === base || normalized.endsWith(`/${a.name}`)) {
+      return a;
+    }
+  }
+  return null;
+}
 
 interface MarkdownViewProps {
   content: string;
   sessionId?: string | null;
   artifacts?: SessionArtifact[];
   onSelectArtifact?: (artifact: SessionArtifact) => void;
+  onOpenLocalHref?: (href: string) => void | Promise<void>;
 }
 
 function CodeBlock({
@@ -71,23 +122,10 @@ export function MarkdownView({
   sessionId,
   artifacts = [],
   onSelectArtifact,
+  onOpenLocalHref,
 }: MarkdownViewProps) {
   const artifactMatcher = useMemo(() => {
-    const byName = new Map<string, SessionArtifact>();
-    for (const a of artifacts) {
-      byName.set(a.name, a);
-    }
-    return (rawSrc: string): SessionArtifact | null => {
-      if (!rawSrc) return null;
-      const cleaned = rawSrc.replace(/^file:\/\//, '').split('#')[0].split('?')[0];
-      const base = cleaned.split('/').pop() || '';
-      for (const a of artifacts) {
-        if (cleaned === a.displayPath || cleaned.endsWith(`/${a.name}`)) {
-          return a;
-        }
-      }
-      return byName.get(base) || null;
-    };
+    return (rawSrc: string): SessionArtifact | null => matchArtifactByHref(rawSrc, artifacts);
   }, [artifacts]);
 
   return (
@@ -97,6 +135,7 @@ export function MarkdownView({
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={allowFileUrlTransform}
         components={{
           h1: ({ children }) => (
             <h1
@@ -220,7 +259,19 @@ export function MarkdownView({
                 <button
                   type="button"
                   onClick={() => onSelectArtifact(matched)}
-                  className="inline underline decoration-current/40 underline-offset-2 active:opacity-65"
+                  className="inline cursor-pointer underline decoration-current/45 underline-offset-2 active:opacity-65"
+                  style={{ color: 'var(--kite-accent)' }}
+                >
+                  {children}
+                </button>
+              );
+            }
+            if (href && isLocalFileHref(href) && onOpenLocalHref) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => void onOpenLocalHref(href)}
+                  className="inline cursor-pointer underline decoration-current/45 underline-offset-2 active:opacity-65"
                   style={{ color: 'var(--kite-accent)' }}
                 >
                   {children}

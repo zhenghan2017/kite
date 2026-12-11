@@ -18,6 +18,11 @@ export interface PendingApproval {
   expiresAt: number;
 }
 
+export interface TodoStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string;
+}
+
 export interface WindowTurn {
   id: string;
   index: number;
@@ -28,6 +33,7 @@ export interface WindowTurn {
   preview: string;
   thought?: string;
   answer?: string;
+  steps?: TodoStep[];
   createdAt?: string | null;
 }
 
@@ -55,6 +61,18 @@ export interface LiveToolCall {
   status: 'in_progress' | 'pending' | 'completed' | 'failed' | string;
 }
 
+export interface AskQuestionItem {
+  question: string;
+  options: string[];
+  isMultiSelect: boolean;
+}
+
+export interface PendingQuestion {
+  id: string;
+  questions: AskQuestionItem[];
+  createdAt: number;
+}
+
 export interface KiteSession {
   id: string;
   backend?: SessionBackend;
@@ -78,6 +96,7 @@ export interface KiteSession {
   lastActivityAt: number;
   pendingApproval: PendingApproval | null;
   pendingApprovalCount?: number;
+  pendingQuestion?: PendingQuestion | null;
   queuedMessages?: QueuedMessage[];
   model?: string | null;
   mode?: AgentExecutionMode;
@@ -131,6 +150,7 @@ export interface SessionArtifact {
   labelHint?: string;
   size: number;
   mtimeMs: number;
+  committed?: boolean;
 }
 
 export interface SavedConversation {

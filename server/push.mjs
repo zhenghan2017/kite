@@ -67,7 +67,9 @@ export async function sendPushNotification(config, payload) {
       try {
         await webpush.sendNotification(sub, body, {
           TTL: 300,
-          urgency: payload.type === 'approval' ? 'high' : 'normal',
+          // Apple APNs throttles/delays `normal` (priority 5) under battery saving or burst traffic;
+          // use `high` (priority 10) for user-visible approval, completion, and error alerts.
+          urgency: payload.type === 'info' ? 'normal' : 'high',
         });
         sent += 1;
       } catch (err) {

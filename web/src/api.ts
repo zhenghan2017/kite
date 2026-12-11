@@ -207,6 +207,7 @@ export const api = {
         liveThought?: string;
         liveStep: string;
         toolCalls: import('./types').LiveToolCall[];
+        steps?: import('./types').TodoStep[];
         usage: { used: number; size: number } | null;
       } | null;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/turns`),

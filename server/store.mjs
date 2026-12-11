@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
+
+const execFileAsync = promisify(execFile);
 import { STATE_PATH } from './config.mjs';
 import {
   DEFAULT_TMUX_SESSION,
@@ -896,7 +900,7 @@ export class KiteStore extends EventEmitter {
 
     const cachedArtifacts = this.artifactsCache.get(session.id);
     if (cachedArtifacts && cachedArtifacts.fingerprint === fingerprint) {
-      return cachedArtifacts.artifacts;
+      return await this._annotateGitCommittedAsync(cachedArtifacts.artifacts);
     }
 
     const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif', '.bmp', '.heic']);
@@ -1054,7 +1058,118 @@ export class KiteStore extends EventEmitter {
     });
 
     this._setCacheBounded(this.artifactsCache, session.id, { fingerprint, artifacts }, 32);
-    return artifacts;
+    return await this._annotateGitCommittedAsync(artifacts);
+  }
+
+  _findGitRepoRoot(filePath, dirCache) {
+    let dir = path.dirname(filePath);
+    const visited = [];
+    while (dir && dir !== path.dirname(dir)) {
+      if (dirCache.has(dir)) {
+        const found = dirCache.get(dir);
+        for (const v of visited) dirCache.set(v, found);
+        return found;
+      }
+      visited.push(dir);
+      if (fs.existsSync(path.join(dir, '.git'))) {
+        let rootReal = dir;
+        try {
+          rootReal = fs.realpathSync(dir);
+        } catch {
+          // keep dir
+        }
+        for (const v of visited) dirCache.set(v, rootReal);
+        return rootReal;
+      }
+      dir = path.dirname(dir);
+    }
+    for (const v of visited) dirCache.set(v, null);
+    return null;
+  }
+
+  async _getGitDirtyPathsAsync(repoRoot) {
+    const dirty = new Set();
+    try {
+      const { stdout } = await execFileAsync(
+        'git',
+        ['-C', repoRoot, 'status', '--porcelain=v1', '-uall', '-z'],
+        {
+          encoding: 'utf8',
+          maxBuffer: 4 * 1024 * 1024,
+          timeout: 3000,
+        }
+      );
+      const entries = stdout.split('\0');
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        if (!entry || entry.length < 4) continue;
+        const xy = entry.slice(0, 2);
+        const relPath = entry.slice(3);
+        if (relPath) {
+          const abs = path.join(repoRoot, relPath);
+          dirty.add(abs);
+          try {
+            dirty.add(fs.realpathSync(abs));
+          } catch {
+            // deleted or unreadable file
+          }
+        }
+        // Renames/copies in -z output have an extra NUL-terminated source path next
+        if (xy.includes('R') || xy.includes('C')) {
+          i += 1;
+        }
+      }
+    } catch {
+      return null;
+    }
+    return dirty;
+  }
+
+  async _annotateGitCommittedAsync(artifacts) {
+    if (!Array.isArray(artifacts) || artifacts.length === 0) return artifacts;
+    const dirCache = new Map();
+    const repoToFiles = new Map();
+
+    for (const item of artifacts) {
+      if (item.category !== 'file' || !item.path) continue;
+      const root = this._findGitRepoRoot(item.path, dirCache);
+      if (!root) continue;
+      let list = repoToFiles.get(root);
+      if (!list) {
+        list = [];
+        repoToFiles.set(root, list);
+      }
+      list.push(item);
+    }
+
+    if (repoToFiles.size === 0) {
+      return artifacts.map((a) => (a.committed ? { ...a, committed: false } : a));
+    }
+
+    const repoDirtyMap = new Map();
+    await Promise.all(
+      Array.from(repoToFiles.keys()).map(async (root) => {
+        const dirtySet = await this._getGitDirtyPathsAsync(root);
+        repoDirtyMap.set(root, dirtySet);
+      })
+    );
+
+    return artifacts.map((item) => {
+      if (item.category !== 'file' || !item.path) {
+        return item.committed ? { ...item, committed: false } : item;
+      }
+      const root = this._findGitRepoRoot(item.path, dirCache);
+      if (!root) {
+        return item.committed ? { ...item, committed: false } : item;
+      }
+      const dirtySet = repoDirtyMap.get(root);
+      // If git status failed, fail-open (keep file visible)
+      if (!dirtySet) {
+        return item.committed ? { ...item, committed: false } : item;
+      }
+      const committed = !dirtySet.has(item.path);
+      return item.committed === committed ? item : { ...item, committed };
+    });
   }
 
   /**
@@ -1282,6 +1397,46 @@ export class KiteStore extends EventEmitter {
     });
   }
 
+  _extractStepsFromToolCalls(toolCalls) {
+    if (!Array.isArray(toolCalls)) return null;
+    let latest = null;
+    for (const tc of toolCalls) {
+      if (!tc || typeof tc !== 'object') continue;
+      const name = String(tc.name || '').toLowerCase();
+      if (name !== 'update_steps' && name !== 'todowrite') continue;
+      const args = tc.args || tc.rawInput || {};
+      let rawSteps = args.steps ?? args.todos;
+      if (typeof rawSteps === 'string') {
+        try {
+          rawSteps = JSON.parse(rawSteps);
+        } catch {
+          rawSteps = null;
+        }
+      }
+      if (!Array.isArray(rawSteps)) continue;
+      const parsed = [];
+      for (const item of rawSteps) {
+        if (!item || typeof item !== 'object') continue;
+        const title = String(item.title ?? item.content ?? item.text ?? '').trim();
+        if (!title) continue;
+        const st = String(item.status || '').toLowerCase();
+        const status =
+          st === 'done' || st === 'completed' || st === 'complete'
+            ? 'done'
+            : st === 'in_progress' || st === 'running' || st === 'active'
+              ? 'in_progress'
+              : st === 'failed' || st === 'error'
+                ? 'failed'
+                : st === 'skipped' || st === 'cancelled' || st === 'canceled'
+                  ? 'skipped'
+                  : 'pending';
+        parsed.push({ title, status });
+      }
+      if (parsed.length > 0) latest = parsed;
+    }
+    return latest;
+  }
+
   _parseTranscriptTurns(raw) {
     const lines = raw.split('\n').filter(Boolean);
     const turns = [];
@@ -1296,7 +1451,8 @@ export class KiteStore extends EventEmitter {
       }
       const text = typeof entry.content === 'string' ? entry.content.trim() : '';
       const thinking = typeof entry.thinking === 'string' ? entry.thinking.trim() : '';
-      if (!text && !thinking) continue;
+      const extractedSteps = this._extractStepsFromToolCalls(entry.tool_calls);
+      if (!text && !thinking && !extractedSteps) continue;
 
       if (entry.type === 'USER_INPUT' || entry.source === 'USER_EXPLICIT') {
         if (!text) continue;
@@ -1314,6 +1470,7 @@ export class KiteStore extends EventEmitter {
           preview: '',
           thoughtParts: [],
           answerParts: [],
+          steps: [],
           createdAt: entry.created_at || null,
           lineIndex: null,
         };
@@ -1328,6 +1485,7 @@ export class KiteStore extends EventEmitter {
             preview: '',
             thoughtParts: [],
             answerParts: [],
+            steps: [],
             createdAt: entry.created_at || null,
             lineIndex: null,
           };
@@ -1338,6 +1496,9 @@ export class KiteStore extends EventEmitter {
         }
         if (text) {
           current.answerParts.push(text);
+        }
+        if (extractedSteps) {
+          current.steps = extractedSteps;
         }
       }
     }
@@ -1359,6 +1520,7 @@ export class KiteStore extends EventEmitter {
         preview: (firstLine || '').slice(0, 72),
         thought,
         answer,
+        steps: t.steps || [],
         createdAt: t.createdAt,
       };
     });

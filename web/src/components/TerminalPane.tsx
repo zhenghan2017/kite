@@ -2,12 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  Circle,
   Copy,
+  ListTodo,
   Loader2,
+  MinusCircle,
   Sparkles,
   Terminal as TerminalIcon,
+  X,
   XCircle,
 } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
@@ -21,6 +27,7 @@ import type {
   SessionArtifact,
   SessionBackend,
   SessionStatus,
+  TodoStep,
   WindowTurn,
 } from '../types';
 import { MarkdownView } from './MarkdownView';
@@ -39,8 +46,10 @@ interface TerminalPaneProps {
   sessionSummary?: string;
   sessionActivityAt?: number;
   optimisticPrompt?: string | null;
+  compactBottomBar?: boolean;
   artifacts?: SessionArtifact[];
   onSelectArtifact?: (artifact: SessionArtifact) => void;
+  onOpenLocalHref?: (href: string) => void | Promise<void>;
   onHandoffTerminal?: () => Promise<void>;
   onChangeViewMode: (mode: PaneViewMode) => void;
   onConnStateChange: (state: ConnState) => void;
@@ -113,10 +122,160 @@ function ThoughtBlock({
   );
 }
 
+function StepStatusIcon({ status }: { status: string }) {
+  if (status === 'done' || status === 'completed') {
+    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-green)' }} />;
+  }
+  if (status === 'in_progress' || status === 'running') {
+    return (
+      <Loader2
+        className="h-3.5 w-3.5 shrink-0 animate-spin"
+        style={{ color: 'var(--kite-accent)' }}
+      />
+    );
+  }
+  if (status === 'failed') {
+    return <XCircle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-danger)' }} />;
+  }
+  if (status === 'skipped') {
+    return <MinusCircle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-muted)' }} />;
+  }
+  return <Circle className="h-3.5 w-3.5 shrink-0 opacity-60" style={{ color: 'var(--kite-muted)' }} />;
+}
+
+function TodoChecklistBlock({
+  steps,
+  expanded,
+  onToggle,
+  onDismiss,
+}: {
+  steps: TodoStep[];
+  expanded: boolean;
+  onToggle: () => void;
+  onDismiss?: () => void;
+}) {
+  if (!steps || steps.length === 0) return null;
+  const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
+  const activeStep = steps.find((s) => s.status === 'in_progress' || s.status === 'running');
+  const allDone = doneCount === steps.length;
+  const pct = Math.round((doneCount / steps.length) * 100);
+
+  return (
+    <div
+      className="mx-auto max-w-2xl overflow-hidden rounded-xl border"
+      style={{
+        backgroundColor: 'var(--kite-surface)',
+        borderColor: 'var(--kite-border-strong)',
+      }}
+    >
+      {/* Thin top progress line */}
+      <div className="h-[2px] w-full" style={{ backgroundColor: 'var(--kite-border)' }}>
+        <div
+          className="h-full transition-all duration-300"
+          style={{
+            width: `${pct}%`,
+            backgroundColor: allDone ? 'var(--kite-green)' : 'var(--kite-accent)',
+          }}
+        />
+      </div>
+
+      {expanded && (
+        <ul
+          className="max-h-[26vh] space-y-1.5 overflow-y-auto border-b px-3 py-2.5"
+          style={{ borderColor: 'var(--kite-border)' }}
+        >
+          {steps.map((step, i) => {
+            const isDone = step.status === 'done' || step.status === 'completed';
+            const isActive = step.status === 'in_progress' || step.status === 'running';
+            return (
+              <li
+                key={`${i}-${step.title}`}
+                className="flex items-start gap-2 text-[12.5px] leading-snug"
+              >
+                <span className="mt-0.5">
+                  <StepStatusIcon status={step.status} />
+                </span>
+                <span
+                  className={
+                    isDone ? 'line-through opacity-60' : isActive ? 'font-medium' : 'opacity-85'
+                  }
+                  style={{ color: isActive ? 'var(--kite-text)' : 'var(--kite-text-secondary)' }}
+                >
+                  {step.title}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div className="flex items-center gap-1 px-2.5 py-2">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left active:opacity-70"
+        >
+          {activeStep ? (
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin"
+              style={{ color: 'var(--kite-accent)' }}
+            />
+          ) : allDone ? (
+            <CheckCircle2
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: 'var(--kite-green)' }}
+            />
+          ) : (
+            <ListTodo className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-accent)' }} />
+          )}
+
+          <span
+            className="min-w-0 flex-1 truncate text-[12.5px] font-medium"
+            style={{ color: 'var(--kite-text)' }}
+          >
+            {activeStep ? activeStep.title : allDone ? '任务清单已全部完成' : '任务进度'}
+          </span>
+
+          <span
+            className="shrink-0 font-mono text-[11px] tabular-nums"
+            style={{ color: allDone ? 'var(--kite-green)' : 'var(--kite-muted)' }}
+          >
+            {doneCount}/{steps.length}
+          </span>
+
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-muted)' }} />
+          ) : (
+            <ChevronUp className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-muted)' }} />
+          )}
+        </button>
+
+        {allDone && onDismiss && (
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md active:opacity-60"
+            style={{ color: 'var(--kite-muted)' }}
+            title="收起已完成清单"
+            aria-label="收起已完成清单"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function LiveToolCallsStrip({ toolCalls }: { toolCalls: LiveToolCall[] }) {
-  if (!toolCalls || toolCalls.length === 0) return null;
+  const filtered = (toolCalls || []).filter((tc) => {
+    const n = (tc.name || '').toLowerCase();
+    return n !== 'update_steps' && n !== 'todowrite' && n !== 'ask_question';
+  });
+  if (filtered.length === 0) return null;
   // Show at most the latest 4 tool calls to stay crisp and uncluttered on mobile
-  const recent = toolCalls.slice(-4);
+  const recent = filtered.slice(-4);
   return (
     <div className="mb-2.5 flex flex-col gap-1">
       {recent.map((tc) => {
@@ -158,8 +317,10 @@ export function TerminalPane({
   sessionStatus = 'idle',
   sessionActivityAt = 0,
   optimisticPrompt = null,
+  compactBottomBar = false,
   artifacts = [],
   onSelectArtifact,
+  onOpenLocalHref,
   onHandoffTerminal,
   onChangeViewMode,
   onConnStateChange,
@@ -197,7 +358,10 @@ export function TerminalPane({
   const [liveStreamText, setLiveStreamText] = useState<string>('');
   const [liveStreamThought, setLiveStreamThought] = useState<string>('');
   const [liveToolCalls, setLiveToolCalls] = useState<LiveToolCall[]>([]);
+  const [liveSteps, setLiveSteps] = useState<TodoStep[]>([]);
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
+  const [bottomTodoExpanded, setBottomTodoExpanded] = useState(false);
+  const [dismissedTodoKey, setDismissedTodoKey] = useState<string | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   // Lazy-connect PTY stream: ACP sessions never need PTY; tmux sessions skip PTY in Reader mode!
@@ -346,6 +510,9 @@ export function TerminalPane({
         if (Array.isArray(data.liveState.toolCalls)) {
           setLiveToolCalls(data.liveState.toolCalls);
         }
+        if (Array.isArray(data.liveState.steps)) {
+          setLiveSteps(data.liveState.steps);
+        }
       }
       if (data.scrollInfo) {
         const nextScroll = {
@@ -384,8 +551,18 @@ export function TerminalPane({
     setLiveStreamText('');
     setLiveStreamThought('');
     setLiveToolCalls([]);
+    setLiveSteps([]);
     setExpandedThoughts({});
+    setBottomTodoExpanded(false);
+    setDismissedTodoKey(null);
   }, [sessionId]);
+
+  // Collapse bottom Todo bar automatically when a queue/approval/question drawer opens below
+  useEffect(() => {
+    if (compactBottomBar) {
+      setBottomTodoExpanded(false);
+    }
+  }, [compactBottomBar]);
 
   const toggleThought = useCallback((key: string) => {
     setExpandedThoughts((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -397,6 +574,7 @@ export function TerminalPane({
       setLiveStreamText('');
       setLiveStreamThought('');
       setLiveToolCalls([]);
+      setLiveSteps([]);
     }
   }, [sessionStatus]);
 
@@ -426,6 +604,7 @@ export function TerminalPane({
         setLiveStreamText('');
         setLiveStreamThought('');
         setLiveToolCalls([]);
+        setLiveSteps([]);
       }
       return;
     }
@@ -460,6 +639,9 @@ export function TerminalPane({
             }
             if (Array.isArray(msg.toolCalls)) {
               setLiveToolCalls(msg.toolCalls);
+            }
+            if (Array.isArray(msg.steps)) {
+              setLiveSteps(msg.steps);
             }
           } else if (msg.type === 'turn_done') {
             fetchReaderTurns();
@@ -1207,7 +1389,27 @@ export function TerminalPane({
       )}
 
       {/* Claude / Grok Editorial Native Smooth-Scrollable Reader */}
-      {viewMode === 'reader' && (
+      {viewMode === 'reader' && (() => {
+        const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+        const bottomTodoSteps =
+          isTurnActive && liveSteps.length > 0
+            ? liveSteps
+            : lastTurn?.steps && lastTurn.steps.length > 0
+              ? lastTurn.steps
+              : null;
+        const todoKey = bottomTodoSteps
+          ? `${lastTurn?.id || 'live'}:${bottomTodoSteps.map((s) => `${s.title}:${s.status}`).join('|')}`
+          : null;
+        const showBottomTodo = Boolean(
+          bottomTodoSteps && bottomTodoSteps.length > 0 && todoKey !== dismissedTodoKey
+        );
+
+        return (
+        <div
+          className="absolute inset-0 z-10 flex flex-col"
+          style={{ backgroundColor: 'var(--kite-bg)' }}
+        >
+        <div className="relative min-h-0 flex-1">
         <div
           ref={readerScrollRef}
           onScroll={handleReaderScroll}
@@ -1219,9 +1421,8 @@ export function TerminalPane({
               if (!sel) dismissSoftKeyboard();
             }
           }}
-          className="absolute inset-0 z-10 overflow-y-auto pb-5 pl-4 pr-7 pt-4 select-text sm:px-6"
+          className="absolute inset-0 overflow-y-auto pb-5 pl-4 pr-7 pt-4 select-text sm:px-6"
           style={{
-            backgroundColor: 'var(--kite-bg)',
             WebkitOverflowScrolling: 'touch',
             touchAction: 'pan-y',
             isolation: 'isolate',
@@ -1306,6 +1507,7 @@ export function TerminalPane({
                             sessionId={sessionId}
                             artifacts={artifacts}
                             onSelectArtifact={onSelectArtifact}
+                            onOpenLocalHref={onOpenLocalHref}
                           />
 
                           {/* Show compact warm shimmer bar while streaming; show quiet copy/time footer once settled */}
@@ -1402,6 +1604,7 @@ export function TerminalPane({
                         sessionId={sessionId}
                         artifacts={artifacts}
                         onSelectArtifact={onSelectArtifact}
+                        onOpenLocalHref={onOpenLocalHref}
                       />
                     )}
                     {sessionStatus === 'running' && (liveStreamText || !liveStreamThought) && (
@@ -1415,7 +1618,45 @@ export function TerminalPane({
             </div>
           )}
         </div>
-      )}
+
+        {/* Floating Return-to-Bottom Pill anchored cleanly above the bottom Todo bar */}
+        {showScrollBottomButton && (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            className="absolute bottom-3 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border shadow-md backdrop-blur-md active:opacity-70"
+            style={{
+              backgroundColor: 'var(--kite-bar)',
+              borderColor: 'var(--kite-border-strong)',
+              color: 'var(--kite-text)',
+            }}
+            aria-label="回到底部"
+            title="回到底部"
+          >
+            <ArrowDown className="h-4 w-4" />
+          </button>
+        )}
+        </div>
+
+        {/* Single Bottom-Docked Todo List (sits cleanly above Queue / Approval / Question / Composer) */}
+        {showBottomTodo && bottomTodoSteps && (
+          <div className="shrink-0 px-3 pb-2 pt-1">
+            <TodoChecklistBlock
+              steps={bottomTodoSteps}
+              expanded={bottomTodoExpanded}
+              onToggle={() => {
+                suppressResizeScrollUntilRef.current = performance.now() + 260;
+                setBottomTodoExpanded((v) => !v);
+              }}
+              onDismiss={() => {
+                if (todoKey) setDismissedTodoKey(todoKey);
+              }}
+            />
+          </div>
+        )}
+        </div>
+        );
+      })()}
 
       {/* Moshi-style Right-Side Answer Jump Short-Bars (only shown when >= 2 turns to jump between) */}
       {visibleTurns.length >= 2 && (
@@ -1510,8 +1751,8 @@ export function TerminalPane({
         </div>
       )}
 
-      {/* Floating Return-to-Bottom Pill (centered like Claude / ChatGPT / Grok) */}
-      {showScrollBottomButton && (
+      {/* Floating Return-to-Bottom Pill for terminal mode (reader mode renders it above bottom Todo bar) */}
+      {showScrollBottomButton && viewMode !== 'reader' && (
         <button
           type="button"
           onClick={scrollToBottom}
