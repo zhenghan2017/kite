@@ -64,7 +64,7 @@ function formatTurnClock(iso?: string | null): string {
 }
 
 function ResponseSkeleton({ compact = false }: { compact?: boolean }) {
-  return <ThinkingLoader compact={compact} />;
+  return <ThinkingLoader compact={compact} label={compact ? '生成中…' : '思考中…'} />;
 }
 
 function buildFallbackTimeline(

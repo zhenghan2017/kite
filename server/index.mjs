@@ -1386,9 +1386,21 @@ app.post('/api/push/test', requireAuth, async (_req, res) => {
 
 // ---------- Serve built PWA frontend ----------
 if (fs.existsSync(WEB_DIST_DIR)) {
-  app.use(express.static(WEB_DIST_DIR));
+  app.use(
+    express.static(WEB_DIST_DIR, {
+      setHeaders(res, filePath) {
+        const base = path.basename(filePath);
+        if (base === 'index.html' || base === 'sw.js' || base === 'manifest.webmanifest') {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    })
+  );
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api/') || req.path.startsWith('/ws/')) return next();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.sendFile(path.join(WEB_DIST_DIR, 'index.html'));
   });
 } else {

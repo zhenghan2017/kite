@@ -18,15 +18,20 @@ const TOKEN_STORAGE_KEY = 'kite_auth_token';
 export function initTokenFromUrl(): string {
   const params = new URLSearchParams(window.location.search);
   const urlToken = params.get('token');
+  const hasBust = params.has('_r');
   if (urlToken) {
     localStorage.setItem(TOKEN_STORAGE_KEY, urlToken);
     params.delete('token');
+  }
+  if (hasBust) {
+    params.delete('_r');
+  }
+  if (urlToken || hasBust) {
     const cleanQuery = params.toString();
     const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
     window.history.replaceState({}, '', cleanUrl);
-    return urlToken;
   }
-  return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  return urlToken || localStorage.getItem(TOKEN_STORAGE_KEY) || '';
 }
 
 export function getToken(): string {

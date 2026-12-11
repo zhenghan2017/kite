@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import { Check, RefreshCw } from 'lucide-react';
 import { KITE_THEMES, type ThemeId } from '../themes';
 import type { ApprovalMode, KiteSettings } from '../types';
 import type { PaneViewMode } from './TerminalPane';
@@ -9,17 +9,14 @@ interface SettingsModalProps {
   onClose: () => void;
   themeId: ThemeId;
   onChangeTheme: (id: ThemeId) => void;
-  fontSize: number;
-  onChangeFontSize: (size: number) => void;
   defaultViewMode: PaneViewMode;
   onChangeDefaultViewMode: (mode: PaneViewMode) => void;
   settings: KiteSettings;
   tailscaleUser?: string | null;
   onUpdateApprovalMode: (mode: ApprovalMode) => Promise<void>;
   onEnablePush: () => Promise<string>;
-  onTestPush: () => Promise<string>;
   onResetPush?: () => Promise<string>;
-  onSimulateApproval: () => Promise<void>;
+  onForceRefresh: () => Promise<void>;
   onLogout: () => void;
 }
 
@@ -46,17 +43,14 @@ export function SettingsModal({
   onClose,
   themeId,
   onChangeTheme,
-  fontSize,
-  onChangeFontSize,
   defaultViewMode,
   onChangeDefaultViewMode,
   settings,
   tailscaleUser,
   onUpdateApprovalMode,
   onEnablePush,
-  onTestPush,
   onResetPush,
-  onSimulateApproval,
+  onForceRefresh,
   onLogout,
 }: SettingsModalProps) {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -211,32 +205,6 @@ export function SettingsModal({
               </div>
             </div>
 
-            <div className="ml-4 h-px" style={{ backgroundColor: 'var(--kite-border)' }} />
-
-            {/* Font size row */}
-            <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-              <span className="text-[14px]">终端字号</span>
-              <div className="flex items-center gap-1">
-                {[11, 12, 13, 14, 15].map((size) => {
-                  const active = fontSize === size;
-                  return (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => onChangeFontSize(size)}
-                      className="h-7 w-7 rounded-lg text-xs font-medium transition-colors"
-                      style={{
-                        backgroundColor: active ? 'var(--kite-accent)' : 'var(--kite-bg)',
-                        color: active ? 'var(--kite-accent-fg)' : 'var(--kite-text)',
-                      }}
-                    >
-                      {size}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Default view mode row */}
             <div className="ml-4 h-px" style={{ backgroundColor: 'var(--kite-border)' }} />
             <div className="flex items-center justify-between gap-3 px-4 py-2.5">
@@ -345,35 +313,6 @@ export function SettingsModal({
               开启或刷新推送
             </button>
 
-            <div className="ml-4 h-px" style={{ backgroundColor: 'var(--kite-border)' }} />
-
-            <button
-              type="button"
-              disabled={busy || !settings.pushEnabled}
-              onClick={() => runAction(onTestPush)}
-              className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[14px] active:opacity-60 disabled:opacity-40"
-              style={{ color: 'var(--kite-accent)' }}
-            >
-              发送测试通知
-            </button>
-
-            <div className="ml-4 h-px" style={{ backgroundColor: 'var(--kite-border)' }} />
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                runAction(async () => {
-                  await onSimulateApproval();
-                  onClose();
-                })
-              }
-              className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[14px] active:opacity-60 disabled:opacity-40"
-              style={{ color: 'var(--kite-accent)' }}
-            >
-              触发模拟审批
-            </button>
-
             {onResetPush && settings.subscriptionCount > 0 && (
               <>
                 <div className="ml-4 h-px" style={{ backgroundColor: 'var(--kite-border)' }} />
@@ -388,6 +327,35 @@ export function SettingsModal({
                 </button>
               </>
             )}
+          </div>
+
+          {/* Section 4: App / Cache */}
+          <div className="mt-5 px-3 pb-1.5 text-[12px]" style={{ color: 'var(--kite-muted)' }}>
+            应用
+          </div>
+          <div
+            className="overflow-hidden rounded-xl"
+            style={{ backgroundColor: 'var(--kite-surface)' }}
+          >
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => runAction(onForceRefresh)}
+              className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left active:opacity-60 disabled:opacity-40"
+            >
+              <div className="min-w-0">
+                <div className="text-[14px]" style={{ color: 'var(--kite-accent)' }}>
+                  强制刷新页面
+                </div>
+                <div className="mt-0.5 text-[12px]" style={{ color: 'var(--kite-muted)' }}>
+                  清理前端缓存并重新加载最新版本
+                </div>
+              </div>
+              <RefreshCw
+                className={`h-4 w-4 shrink-0 ${busy ? 'animate-spin' : ''}`}
+                style={{ color: 'var(--kite-accent)' }}
+              />
+            </button>
           </div>
 
           {statusMsg && (

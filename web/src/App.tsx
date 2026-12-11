@@ -59,10 +59,6 @@ export function App() {
   const isAuthenticated = Boolean(token) || tailscaleAuthed;
 
   const [themeId, setThemeId] = useState<ThemeId>(() => getSavedTheme());
-  const [fontSize, setFontSize] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('kite_font_size') || 13);
-    return saved >= 11 && saved <= 16 ? saved : 13;
-  });
 
   const [sessions, setSessions] = useState<KiteSession[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
@@ -265,11 +261,6 @@ export function App() {
   useEffect(() => {
     applyTheme(themeId);
   }, [themeId]);
-
-  const handleChangeFontSize = (size: number) => {
-    setFontSize(size);
-    localStorage.setItem('kite_font_size', String(size));
-  };
 
   const handleChangeDefaultViewMode = (mode: PaneViewMode) => {
     setDefaultViewMode(mode);
@@ -1144,7 +1135,6 @@ export function App() {
               sessionId={activeSession.id}
               sessionBackend={activeSession.backend || 'tmux'}
               themeId={themeId}
-              fontSize={fontSize}
               viewMode={viewMode}
               sessionStatus={activeSession.status}
               sessionSummary={activeSession.lastSummary}
@@ -1383,8 +1373,6 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         themeId={themeId}
         onChangeTheme={setThemeId}
-        fontSize={fontSize}
-        onChangeFontSize={handleChangeFontSize}
         defaultViewMode={defaultViewMode}
         onChangeDefaultViewMode={handleChangeDefaultViewMode}
         settings={settings}
@@ -1397,22 +1385,26 @@ export function App() {
           const res = await enableWebPush(vapidPublicKey);
           return res.message;
         }}
-        onTestPush={async () => {
-          const res = await api.testPush();
-          if (res.sent > 0) {
-            return `已向 ${res.sent} 台设备发送测试通知，请查看锁屏或通知中心。`;
-          }
-          if (res.errors && res.errors.length > 0) {
-            return `推送失败：${res.errors[0]}`;
-          }
-          return '未找到已订阅设备，请先点击「开启或刷新推送」。';
-        }}
         onResetPush={async () => {
           await api.resetPushSubscriptions();
           return '已清空所有旧设备订阅；如需接收通知，请点「开启或刷新推送」重新绑定当前设备。';
         }}
-        onSimulateApproval={async () => {
-          await api.simulateApproval(activeSession?.id);
+        onForceRefresh={async () => {
+          try {
+            if ('caches' in window) {
+              const keys = await caches.keys();
+              await Promise.all(keys.map((k) => caches.delete(k).catch(() => {})));
+            }
+            if ('serviceWorker' in navigator) {
+              const regs = await navigator.serviceWorker.getRegistrations();
+              await Promise.all(regs.map((r) => r.update().catch(() => {})));
+            }
+          } catch {
+            // ignore unsupported cache APIs
+          }
+          const url = new URL(window.location.href);
+          url.searchParams.set('_r', String(Date.now()));
+          window.location.replace(url.toString());
         }}
         onLogout={() => {
           clearToken();
