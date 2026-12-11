@@ -1438,6 +1438,42 @@ export class KiteStore extends EventEmitter {
   }
 
   _parseTranscriptTurns(raw) {
+    const unwrapStr = (val) => {
+      if (typeof val !== 'string') return '';
+      let s = val.trim();
+      if (s.startsWith('"') && s.endsWith('"')) {
+        try {
+          s = JSON.parse(s);
+        } catch {
+          s = s.slice(1, -1);
+        }
+      }
+      return s;
+    };
+
+    const summarizeToolCall = (tc = {}) => {
+      const name = String(tc?.name || 'tool');
+      const args = tc?.args || tc?.arguments || {};
+      if (name === 'run_command') {
+        const cmd = unwrapStr(args.CommandLine || args.command || '');
+        const summary = unwrapStr(args.toolSummary || '');
+        return (cmd || summary || name).slice(0, 96);
+      }
+      const filePath = unwrapStr(args.Path || args.TargetFile || args.path || '');
+      if (filePath) {
+        return `${name}: ${filePath.split('/').slice(-2).join('/')}`;
+      }
+      const query = unwrapStr(args.query || args.Query || '');
+      if (query) {
+        return `${name}: ${query.slice(0, 72)}`;
+      }
+      if (name === 'invoke_subagent') {
+        const role = unwrapStr(args.Role || args.TypeName || '');
+        if (role) return `subagent: ${role.slice(0, 64)}`;
+      }
+      return name;
+    };
+
     const lines = raw.split('\n').filter(Boolean);
     const turns = [];
     let current = null;
@@ -1449,10 +1485,23 @@ export class KiteStore extends EventEmitter {
       } catch {
         continue;
       }
+
+      // Match tool execution results (GENERIC entries) to pending tool calls in FIFO order
+      if (entry.type === 'GENERIC' && entry.source === 'MODEL') {
+        if (current && current.pendingToolRefs.length > 0) {
+          const ref = current.pendingToolRefs.shift();
+          if (ref) {
+            ref.status = entry.status === 'ERROR' || entry.error ? 'failed' : 'completed';
+          }
+        }
+        continue;
+      }
+
       const text = typeof entry.content === 'string' ? entry.content.trim() : '';
       const thinking = typeof entry.thinking === 'string' ? entry.thinking.trim() : '';
-      const extractedSteps = this._extractStepsFromToolCalls(entry.tool_calls);
-      if (!text && !thinking && !extractedSteps) continue;
+      const rawToolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+      const extractedSteps = this._extractStepsFromToolCalls(rawToolCalls);
+      if (!text && !thinking && !extractedSteps && rawToolCalls.length === 0) continue;
 
       if (entry.type === 'USER_INPUT' || entry.source === 'USER_EXPLICIT') {
         if (!text) continue;
@@ -1471,6 +1520,8 @@ export class KiteStore extends EventEmitter {
           thoughtParts: [],
           answerParts: [],
           steps: [],
+          timeline: [],
+          pendingToolRefs: [],
           createdAt: entry.created_at || null,
           lineIndex: null,
         };
@@ -1486,6 +1537,8 @@ export class KiteStore extends EventEmitter {
             thoughtParts: [],
             answerParts: [],
             steps: [],
+            timeline: [],
+            pendingToolRefs: [],
             createdAt: entry.created_at || null,
             lineIndex: null,
           };
@@ -1493,6 +1546,28 @@ export class KiteStore extends EventEmitter {
         }
         if (thinking) {
           current.thoughtParts.push(thinking);
+          current.timeline.push({
+            id: `th-${current.timeline.length + 1}`,
+            type: 'thought',
+            text: thinking,
+          });
+        }
+        for (const tc of rawToolCalls) {
+          const toolName = String(tc?.name || 'tool');
+          const lower = toolName.toLowerCase();
+          if (lower === 'update_steps' || lower === 'todowrite' || lower === 'ask_question') {
+            current.pendingToolRefs.push(null);
+            continue;
+          }
+          const item = {
+            id: `tc-${current.timeline.length + 1}`,
+            type: 'tool',
+            toolName,
+            title: summarizeToolCall(tc),
+            status: 'completed',
+          };
+          current.timeline.push(item);
+          current.pendingToolRefs.push(item);
         }
         if (text) {
           current.answerParts.push(text);
@@ -1521,6 +1596,7 @@ export class KiteStore extends EventEmitter {
         thought,
         answer,
         steps: t.steps || [],
+        timeline: t.timeline || [],
         createdAt: t.createdAt,
       };
     });

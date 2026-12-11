@@ -122,6 +122,7 @@ class AcpWorker extends EventEmitter {
       liveStep: '',
       toolCalls: [],
       steps: [],
+      timeline: [],
       manualCancel: false,
       updatedAt: 0,
     };
@@ -406,18 +407,32 @@ class AcpWorker extends EventEmitter {
       const text = update.content?.type === 'text' ? String(update.content.text || '') : '';
       if (!text) return;
       const msgId = update.messageId || null;
-      if (
-        this.liveState.liveThought &&
-        msgId &&
-        this.liveState.lastThoughtMessageId &&
-        msgId !== this.liveState.lastThoughtMessageId
-      ) {
+      const isNewThoughtSegment =
+        Boolean(msgId) &&
+        Boolean(this.liveState.lastThoughtMessageId) &&
+        msgId !== this.liveState.lastThoughtMessageId;
+      if (this.liveState.liveThought && isNewThoughtSegment) {
         if (!this.liveState.liveThought.endsWith('\n\n')) {
           this.liveState.liveThought += this.liveState.liveThought.endsWith('\n') ? '\n' : '\n\n';
         }
       }
       this.liveState.lastThoughtMessageId = msgId;
       this.liveState.liveThought += text;
+
+      const lastItem = this.liveState.timeline[this.liveState.timeline.length - 1];
+      if (lastItem && lastItem.type === 'thought' && !isNewThoughtSegment) {
+        lastItem.text += text;
+      } else {
+        this.liveState.timeline.push({
+          id: `th_${this.liveState.timeline.length + 1}_${Date.now().toString(36)}`,
+          type: 'thought',
+          text,
+        });
+        if (this.liveState.timeline.length > 80) {
+          this.liveState.timeline = this.liveState.timeline.slice(-80);
+        }
+      }
+
       this.liveState.updatedAt = Date.now();
       this.emit('stream', this.getLiveSnapshot());
       return;
@@ -491,6 +506,30 @@ class AcpWorker extends EventEmitter {
         });
         if (this.liveState.toolCalls.length > 16) {
           this.liveState.toolCalls = this.liveState.toolCalls.slice(-16);
+        }
+      }
+
+      const isMetaTool =
+        toolName === 'update_steps' || toolName === 'todowrite' || toolName === 'ask_question';
+      if (!isMetaTool) {
+        const existingTimeline = this.liveState.timeline.find(
+          (item) => item.type === 'tool' && item.id === id
+        );
+        if (existingTimeline) {
+          if (update.name) existingTimeline.toolName = update.name;
+          if (summary) existingTimeline.title = summary;
+          existingTimeline.status = status;
+        } else {
+          this.liveState.timeline.push({
+            id,
+            type: 'tool',
+            toolName: update.name || update.kind || 'tool',
+            title: summary,
+            status,
+          });
+          if (this.liveState.timeline.length > 80) {
+            this.liveState.timeline = this.liveState.timeline.slice(-80);
+          }
         }
       }
 
@@ -575,6 +614,7 @@ class AcpWorker extends EventEmitter {
       liveStep: this.liveState.liveStep,
       toolCalls: this.liveState.toolCalls.map((t) => ({ ...t })),
       steps: (this.liveState.steps || []).map((s) => ({ ...s })),
+      timeline: (this.liveState.timeline || []).map((item) => ({ ...item })),
       usage:
         this.meta.usageSize > 0
           ? { used: this.meta.usageUsed, size: this.meta.usageSize }
@@ -598,6 +638,7 @@ class AcpWorker extends EventEmitter {
       liveStep: '',
       toolCalls: [],
       steps: [],
+      timeline: [],
       manualCancel: false,
       updatedAt: Date.now(),
     };

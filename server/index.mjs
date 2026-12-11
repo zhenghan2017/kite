@@ -591,6 +591,7 @@ acpManager.on('stream', (snap) => {
     liveStep: snap.liveStep,
     toolCalls: snap.toolCalls,
     steps: snap.steps || [],
+    timeline: snap.timeline || [],
     usage: snap.usage,
     ts: snap.ts,
   });
@@ -1448,7 +1449,15 @@ server.on('upgrade', (req, socket, head) => {
       if (session.backend === 'acp') {
         addReaderSubscriber(sessionId, ws);
         const snap = acpManager.getLiveState(sessionId);
-        if (snap && (snap.turnActive || snap.liveText || snap.liveThought || snap.toolCalls.length > 0 || (snap.steps && snap.steps.length > 0))) {
+        if (
+          snap &&
+          (snap.turnActive ||
+            snap.liveText ||
+            snap.liveThought ||
+            snap.toolCalls.length > 0 ||
+            (snap.steps && snap.steps.length > 0) ||
+            (snap.timeline && snap.timeline.length > 0))
+        ) {
           ws.send(
             JSON.stringify({
               type: 'live_delta',
@@ -1457,6 +1466,7 @@ server.on('upgrade', (req, socket, head) => {
               liveStep: snap.liveStep,
               toolCalls: snap.toolCalls,
               steps: snap.steps || [],
+              timeline: snap.timeline || [],
               usage: snap.usage,
               ts: snap.ts,
             })
@@ -1658,6 +1668,7 @@ server.on('upgrade', (req, socket, head) => {
                     lastTurn?.id || '',
                     lastTurn?.answer?.length || 0,
                     lastTurn?.thought?.length || 0,
+                    lastTurn?.timeline?.length || 0,
                     lastTurn?.lineIndex ?? 'n',
                     data.scrollInfo?.inCopyMode ? 1 : 0,
                     data.scrollInfo?.scrollPosition || 0,

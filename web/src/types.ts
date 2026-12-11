@@ -23,6 +23,15 @@ export interface TodoStep {
   status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string;
 }
 
+export interface ProcessTimelineItem {
+  id: string;
+  type: 'thought' | 'tool';
+  text?: string;
+  toolName?: string;
+  title?: string;
+  status?: 'in_progress' | 'pending' | 'completed' | 'failed' | string;
+}
+
 export interface WindowTurn {
   id: string;
   index: number;
@@ -34,6 +43,7 @@ export interface WindowTurn {
   thought?: string;
   answer?: string;
   steps?: TodoStep[];
+  timeline?: ProcessTimelineItem[];
   createdAt?: string | null;
 }
 

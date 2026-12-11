@@ -23,6 +23,7 @@ import { api, buildWsUrl } from '../api';
 import { KITE_THEMES, type ThemeId } from '../themes';
 import type {
   LiveToolCall,
+  ProcessTimelineItem,
   ScrollInfo,
   SessionArtifact,
   SessionBackend,
@@ -66,19 +67,83 @@ function ResponseSkeleton({ compact = false }: { compact?: boolean }) {
   return <ThinkingLoader compact={compact} />;
 }
 
-function ThoughtBlock({
-  thought,
+function buildFallbackTimeline(
+  thought?: string,
+  toolCalls?: LiveToolCall[]
+): ProcessTimelineItem[] {
+  const out: ProcessTimelineItem[] = [];
+  if (thought && thought.trim()) {
+    out.push({ id: 'fallback-thought', type: 'thought', text: thought.trim() });
+  }
+  for (const tc of toolCalls || []) {
+    const n = (tc.name || '').toLowerCase();
+    if (n === 'update_steps' || n === 'todowrite' || n === 'ask_question') continue;
+    out.push({
+      id: tc.id,
+      type: 'tool',
+      toolName: tc.name,
+      title: tc.title || tc.name,
+      status: tc.status,
+    });
+  }
+  return out;
+}
+
+function timelineWeight(items: ProcessTimelineItem[]): number {
+  let w = 0;
+  for (const item of items) {
+    if (item.type === 'thought') {
+      w += (item.text || '').trim().length;
+    } else {
+      w += 24;
+    }
+  }
+  return w;
+}
+
+function ProcessTimeline({
+  items,
   expanded,
   onToggle,
-  isStreaming = false,
+  isActive = false,
+  isWaitingApproval = false,
+  hasAnswer = false,
+  showSpinner = false,
 }: {
-  thought: string;
+  items: ProcessTimelineItem[];
   expanded: boolean;
   onToggle: () => void;
-  isStreaming?: boolean;
+  isActive?: boolean;
+  isWaitingApproval?: boolean;
+  hasAnswer?: boolean;
+  showSpinner?: boolean;
 }) {
-  const cleaned = thought.trim();
-  if (!cleaned) return null;
+  const cleanItems = items.filter((item) =>
+    item.type === 'thought' ? Boolean(item.text?.trim()) : true
+  );
+  if (cleanItems.length === 0) return null;
+
+  const toolItems = cleanItems.filter((item) => item.type === 'tool');
+  const hasThought = cleanItems.some((item) => item.type === 'thought');
+  const runningTool = [...toolItems]
+    .reverse()
+    .find((item) => item.status === 'in_progress' || item.status === 'pending');
+  const isBusy = isActive && (Boolean(runningTool) || isWaitingApproval || !hasAnswer);
+
+  let label: string;
+  if (isWaitingApproval && runningTool) {
+    label = `等待审批 · ${runningTool.title || runningTool.toolName || 'tool'}`;
+  } else if (isActive && runningTool) {
+    label = `执行中 · ${runningTool.title || runningTool.toolName || 'tool'}`;
+  } else if (isActive && !hasAnswer) {
+    label = toolItems.length > 0 ? `思考中 · 已执行 ${toolItems.length} 步` : '思考中…';
+  } else if (hasThought && toolItems.length > 0) {
+    label = `思考与执行 · ${toolItems.length} 步`;
+  } else if (hasThought) {
+    label = '思考过程';
+  } else {
+    label = `执行过程 · ${toolItems.length} 步`;
+  }
 
   return (
     <div className="mb-2.5">
@@ -86,12 +151,12 @@ function ThoughtBlock({
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="inline-flex items-center gap-1.5 rounded-lg py-1 pr-1.5 text-[13px] transition-opacity active:opacity-60"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-1 pr-1.5 text-[13px] transition-opacity active:opacity-60"
         style={{
-          color: isStreaming ? 'var(--kite-text-secondary)' : 'var(--kite-muted)',
+          color: isBusy ? 'var(--kite-text-secondary)' : 'var(--kite-muted)',
         }}
       >
-        {isStreaming ? (
+        {isBusy && showSpinner ? (
           <Loader2
             className="h-3.5 w-3.5 shrink-0 animate-spin"
             style={{ color: 'var(--kite-accent)' }}
@@ -99,7 +164,7 @@ function ThoughtBlock({
         ) : (
           <Sparkles className="h-3.5 w-3.5 shrink-0 opacity-80" />
         )}
-        <span className="font-medium">{isStreaming ? '思考中…' : '思考过程'}</span>
+        <span className="truncate font-medium">{label}</span>
         {expanded ? (
           <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-75" />
         ) : (
@@ -109,17 +174,58 @@ function ThoughtBlock({
 
       {expanded && (
         <div
-          className="mt-1 border-l-2 pl-3.5 py-0.5 whitespace-pre-wrap break-words text-[13px] leading-[1.65]"
-          style={{
-            borderColor: 'var(--kite-border-strong)',
-            color: 'var(--kite-text-secondary)',
-          }}
+          className="mt-1.5 space-y-2.5 border-l-2 py-0.5 pl-3.5"
+          style={{ borderColor: 'var(--kite-border-strong)' }}
         >
-          {cleaned}
+          {cleanItems.map((item) => {
+            if (item.type === 'thought') {
+              return (
+                <div
+                  key={item.id}
+                  className="whitespace-pre-wrap break-words text-[13px] leading-[1.65]"
+                  style={{ color: 'var(--kite-text-secondary)' }}
+                >
+                  {item.text?.trim()}
+                </div>
+              );
+            }
+            const isDone = item.status === 'completed';
+            const isFailed = item.status === 'failed';
+            return (
+              <div
+                key={item.id}
+                className="flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px]"
+                style={{
+                  backgroundColor: 'var(--kite-surface)',
+                  color: isDone ? 'var(--kite-muted)' : 'var(--kite-text)',
+                }}
+              >
+                {isDone ? (
+                  <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-green)' }} />
+                ) : isFailed ? (
+                  <XCircle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-danger)' }} />
+                ) : (
+                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: 'var(--kite-accent)' }}
+                    />
+                  </span>
+                )}
+                <span className="truncate font-mono text-[11.5px]">
+                  {item.title || item.toolName || 'tool'}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
   );
+}
+
+function isTodoStepFinished(status: string): boolean {
+  return status === 'done' || status === 'completed' || status === 'skipped';
 }
 
 function StepStatusIcon({ status }: { status: string }) {
@@ -128,10 +234,12 @@ function StepStatusIcon({ status }: { status: string }) {
   }
   if (status === 'in_progress' || status === 'running') {
     return (
-      <Loader2
-        className="h-3.5 w-3.5 shrink-0 animate-spin"
-        style={{ color: 'var(--kite-accent)' }}
-      />
+      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ backgroundColor: 'var(--kite-accent)' }}
+        />
+      </span>
     );
   }
   if (status === 'failed') {
@@ -148,14 +256,16 @@ function TodoChecklistBlock({
   expanded,
   onToggle,
   onDismiss,
+  showSpinner = false,
 }: {
   steps: TodoStep[];
   expanded: boolean;
   onToggle: () => void;
   onDismiss?: () => void;
+  showSpinner?: boolean;
 }) {
   if (!steps || steps.length === 0) return null;
-  const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
+  const doneCount = steps.filter((s) => isTodoStepFinished(s.status)).length;
   const activeStep = steps.find((s) => s.status === 'in_progress' || s.status === 'running');
   const allDone = doneCount === steps.length;
   const pct = Math.round((doneCount / steps.length) * 100);
@@ -185,7 +295,7 @@ function TodoChecklistBlock({
           style={{ borderColor: 'var(--kite-border)' }}
         >
           {steps.map((step, i) => {
-            const isDone = step.status === 'done' || step.status === 'completed';
+            const isDone = isTodoStepFinished(step.status);
             const isActive = step.status === 'in_progress' || step.status === 'running';
             return (
               <li
@@ -216,15 +326,15 @@ function TodoChecklistBlock({
           aria-expanded={expanded}
           className="flex min-w-0 flex-1 items-center gap-2 text-left active:opacity-70"
         >
-          {activeStep ? (
-            <Loader2
-              className="h-3.5 w-3.5 shrink-0 animate-spin"
-              style={{ color: 'var(--kite-accent)' }}
-            />
-          ) : allDone ? (
+          {allDone ? (
             <CheckCircle2
               className="h-3.5 w-3.5 shrink-0"
               style={{ color: 'var(--kite-green)' }}
+            />
+          ) : showSpinner ? (
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin"
+              style={{ color: 'var(--kite-accent)' }}
             />
           ) : (
             <ListTodo className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kite-accent)' }} />
@@ -264,46 +374,6 @@ function TodoChecklistBlock({
           </button>
         )}
       </div>
-    </div>
-  );
-}
-
-function LiveToolCallsStrip({ toolCalls }: { toolCalls: LiveToolCall[] }) {
-  const filtered = (toolCalls || []).filter((tc) => {
-    const n = (tc.name || '').toLowerCase();
-    return n !== 'update_steps' && n !== 'todowrite' && n !== 'ask_question';
-  });
-  if (filtered.length === 0) return null;
-  // Show at most the latest 4 tool calls to stay crisp and uncluttered on mobile
-  const recent = filtered.slice(-4);
-  return (
-    <div className="mb-2.5 flex flex-col gap-1">
-      {recent.map((tc) => {
-        const isDone = tc.status === 'completed';
-        const isFailed = tc.status === 'failed';
-        return (
-          <div
-            key={tc.id}
-            className="inline-flex max-w-full items-center gap-1.5 self-start rounded-lg px-2 py-1 text-[12px]"
-            style={{
-              backgroundColor: 'var(--kite-surface)',
-              color: isDone ? 'var(--kite-muted)' : 'var(--kite-text-secondary)',
-            }}
-          >
-            {isDone ? (
-              <Check className="h-3 w-3 shrink-0" style={{ color: 'var(--kite-green)' }} />
-            ) : isFailed ? (
-              <XCircle className="h-3 w-3 shrink-0" style={{ color: 'var(--kite-danger)' }} />
-            ) : (
-              <Loader2
-                className="h-3 w-3 shrink-0 animate-spin"
-                style={{ color: 'var(--kite-accent)' }}
-              />
-            )}
-            <span className="truncate font-mono text-[11.5px]">{tc.title || tc.name}</span>
-          </div>
-        );
-      })}
     </div>
   );
 }
@@ -358,10 +428,12 @@ export function TerminalPane({
   const [liveStreamText, setLiveStreamText] = useState<string>('');
   const [liveStreamThought, setLiveStreamThought] = useState<string>('');
   const [liveToolCalls, setLiveToolCalls] = useState<LiveToolCall[]>([]);
+  const [liveTimeline, setLiveTimeline] = useState<ProcessTimelineItem[]>([]);
   const [liveSteps, setLiveSteps] = useState<TodoStep[]>([]);
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
   const [bottomTodoExpanded, setBottomTodoExpanded] = useState(false);
   const [dismissedTodoKey, setDismissedTodoKey] = useState<string | null>(null);
+  const sawLiveIncompleteTodoRef = useRef<boolean>(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   // Lazy-connect PTY stream: ACP sessions never need PTY; tmux sessions skip PTY in Reader mode!
@@ -510,6 +582,9 @@ export function TerminalPane({
         if (Array.isArray(data.liveState.toolCalls)) {
           setLiveToolCalls(data.liveState.toolCalls);
         }
+        if (Array.isArray(data.liveState.timeline)) {
+          setLiveTimeline(data.liveState.timeline);
+        }
         if (Array.isArray(data.liveState.steps)) {
           setLiveSteps(data.liveState.steps);
         }
@@ -551,10 +626,12 @@ export function TerminalPane({
     setLiveStreamText('');
     setLiveStreamThought('');
     setLiveToolCalls([]);
+    setLiveTimeline([]);
     setLiveSteps([]);
     setExpandedThoughts({});
     setBottomTodoExpanded(false);
     setDismissedTodoKey(null);
+    sawLiveIncompleteTodoRef.current = false;
   }, [sessionId]);
 
   // Collapse bottom Todo bar automatically when a queue/approval/question drawer opens below
@@ -574,6 +651,7 @@ export function TerminalPane({
       setLiveStreamText('');
       setLiveStreamThought('');
       setLiveToolCalls([]);
+      setLiveTimeline([]);
       setLiveSteps([]);
     }
   }, [sessionStatus]);
@@ -604,6 +682,7 @@ export function TerminalPane({
         setLiveStreamText('');
         setLiveStreamThought('');
         setLiveToolCalls([]);
+        setLiveTimeline([]);
         setLiveSteps([]);
       }
       return;
@@ -639,6 +718,9 @@ export function TerminalPane({
             }
             if (Array.isArray(msg.toolCalls)) {
               setLiveToolCalls(msg.toolCalls);
+            }
+            if (Array.isArray(msg.timeline)) {
+              setLiveTimeline(msg.timeline);
             }
             if (Array.isArray(msg.steps)) {
               setLiveSteps(msg.steps);
@@ -762,6 +844,7 @@ export function TerminalPane({
     liveStreamText,
     liveStreamThought,
     liveToolCalls,
+    liveTimeline,
     optimisticPrompt,
     sessionStatus,
     scrollReaderToTurn,
@@ -1221,15 +1304,28 @@ export function TerminalPane({
     };
   }, [sessionId, ptyActive]);
 
-  // Only show right-side jump bars for turns that actually have answer/thought content (or live streaming prose)
+  // Only show right-side jump bars for turns that actually have answer/process content (or live streaming prose)
   const visibleTurns = useMemo(() => {
     const answered = turns.filter((t, idx) => {
-      if (Boolean(t.answer?.trim() || t.preview?.trim() || t.thought?.trim())) return true;
+      if (
+        Boolean(
+          t.answer?.trim() ||
+            t.preview?.trim() ||
+            t.thought?.trim() ||
+            (t.timeline && t.timeline.length > 0)
+        )
+      ) {
+        return true;
+      }
       const isLast = idx === turns.length - 1;
-      return isLast && isTurnActive && Boolean(liveStreamText.trim() || liveStreamThought.trim());
+      return (
+        isLast &&
+        isTurnActive &&
+        Boolean(liveStreamText.trim() || liveStreamThought.trim() || liveTimeline.length > 0)
+      );
     });
     return answered.slice(-24);
-  }, [turns, isTurnActive, liveStreamText, liveStreamThought]);
+  }, [turns, isTurnActive, liveStreamText, liveStreamThought, liveTimeline]);
 
   const activeTurnIndex = useMemo(() => {
     if (scrubbingIndex !== null) return scrubbingIndex;
@@ -1317,6 +1413,114 @@ export function TerminalPane({
     return true;
   }, [optimisticPrompt, turns]);
 
+  // Unified Bottom Todo + Single-Loading Priority Coordinator:
+  // Strict priority order (at most ONE spinning loader on screen at any time):
+  //   1. 'todo'     -> Active incomplete Todo checklist at bottom
+  //   2. 'process'  -> Active ProcessTimeline (thinking / running tool)
+  //   3. 'skeleton' -> Fallback "思考中…" loader (pre-first-token or prose streaming)
+  //   4. 'none'     -> Idle / settled
+  const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+  const bottomTodoSteps = showOptimisticTurn
+    ? liveSteps.length > 0
+      ? liveSteps
+      : null
+    : isTurnActive && liveSteps.length > 0
+      ? liveSteps
+      : lastTurn?.steps && lastTurn.steps.length > 0
+        ? lastTurn.steps
+        : null;
+  const todoTurnId = showOptimisticTurn ? 'live' : lastTurn?.id || 'live';
+  const todoAllDone = Boolean(
+    bottomTodoSteps &&
+      bottomTodoSteps.length > 0 &&
+      bottomTodoSteps.every((s) => isTodoStepFinished(s.status))
+  );
+  if (bottomTodoSteps && bottomTodoSteps.length > 0 && !todoAllDone && isTurnActive) {
+    sawLiveIncompleteTodoRef.current = true;
+  }
+  const todoKey = bottomTodoSteps
+    ? `${todoTurnId}:${bottomTodoSteps.map((s) => `${s.title}:${s.status}`).join('|')}`
+    : null;
+  const canShowCompletedTodoBriefly = todoAllDone && sawLiveIncompleteTodoRef.current;
+  const showBottomTodo = Boolean(
+    bottomTodoSteps &&
+      bottomTodoSteps.length > 0 &&
+      todoKey !== dismissedTodoKey &&
+      (!todoAllDone || canShowCompletedTodoBriefly)
+  );
+
+  // Auto-dismiss Todo checklist once all steps finish (1.5s brief checkmark if watched live; instant if opened from history)
+  useEffect(() => {
+    if (!todoAllDone || !todoKey || todoKey === dismissedTodoKey) return;
+    if (!sawLiveIncompleteTodoRef.current) {
+      setDismissedTodoKey(todoKey);
+      setBottomTodoExpanded(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      sawLiveIncompleteTodoRef.current = false;
+      setDismissedTodoKey(todoKey);
+      setBottomTodoExpanded(false);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [todoAllDone, todoKey, dismissedTodoKey]);
+
+  const activeLiveItems = useMemo(
+    () =>
+      liveTimeline.length > 0
+        ? liveTimeline
+        : buildFallbackTimeline(liveStreamThought, liveToolCalls),
+    [liveTimeline, liveStreamThought, liveToolCalls]
+  );
+
+  const loadingOwner: 'todo' | 'process' | 'skeleton' | 'none' = useMemo(() => {
+    if (!isTurnActive) return 'none';
+    if (showBottomTodo && !todoAllDone) return 'todo';
+
+    const currentTurnTimeline = showOptimisticTurn
+      ? activeLiveItems
+      : (() => {
+          const persisted =
+            lastTurn?.timeline && lastTurn.timeline.length > 0
+              ? lastTurn.timeline
+              : buildFallbackTimeline(lastTurn?.thought);
+          return activeLiveItems.length > 0 &&
+            timelineWeight(activeLiveItems) >= timelineWeight(persisted)
+            ? activeLiveItems
+            : persisted;
+        })();
+
+    const currentTurnHasAnswer = showOptimisticTurn
+      ? Boolean(liveStreamText)
+      : Boolean(
+          liveStreamText.length > (lastTurn?.answer || '').length
+            ? liveStreamText
+            : lastTurn?.answer
+        );
+
+    const hasRunningTool = currentTurnTimeline.some(
+      (item) =>
+        item.type === 'tool' && (item.status === 'in_progress' || item.status === 'pending')
+    );
+
+    const processBusy =
+      currentTurnTimeline.length > 0 &&
+      (hasRunningTool || sessionStatus === 'waiting_approval' || !currentTurnHasAnswer);
+
+    if (processBusy) return 'process';
+    if (sessionStatus === 'running') return 'skeleton';
+    return 'none';
+  }, [
+    isTurnActive,
+    showBottomTodo,
+    todoAllDone,
+    showOptimisticTurn,
+    activeLiveItems,
+    lastTurn,
+    liveStreamText,
+    sessionStatus,
+  ]);
+
   const showScrollBottomButton =
     viewMode === 'reader'
       ? !readerAtBottom && (visibleTurns.length > 0 || showOptimisticTurn)
@@ -1389,22 +1593,7 @@ export function TerminalPane({
       )}
 
       {/* Claude / Grok Editorial Native Smooth-Scrollable Reader */}
-      {viewMode === 'reader' && (() => {
-        const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-        const bottomTodoSteps =
-          isTurnActive && liveSteps.length > 0
-            ? liveSteps
-            : lastTurn?.steps && lastTurn.steps.length > 0
-              ? lastTurn.steps
-              : null;
-        const todoKey = bottomTodoSteps
-          ? `${lastTurn?.id || 'live'}:${bottomTodoSteps.map((s) => `${s.title}:${s.status}`).join('|')}`
-          : null;
-        const showBottomTodo = Boolean(
-          bottomTodoSteps && bottomTodoSteps.length > 0 && todoKey !== dismissedTodoKey
-        );
-
-        return (
+      {viewMode === 'reader' && (
         <div
           className="absolute inset-0 z-10 flex flex-col"
           style={{ backgroundColor: 'var(--kite-bg)' }}
@@ -1430,15 +1619,15 @@ export function TerminalPane({
         >
           {turns.length === 0 && !showOptimisticTurn ? (
             <div className="flex h-full w-full flex-col items-center justify-center px-2 text-center">
-              {sessionStatus === 'running' ? (
+              {loadingOwner === 'skeleton' ? (
                 <div className="flex w-full max-w-2xl justify-center">
                   <ResponseSkeleton />
                 </div>
-              ) : (
+              ) : !isTurnActive ? (
                 <p className="text-[14px]" style={{ color: 'var(--kite-muted)' }}>
                   {turnsLoaded ? '暂无对话内容，在下方输入消息开始' : '正在加载对话...'}
                 </p>
-              )}
+              ) : null}
             </div>
           ) : (
             <div className="mx-auto max-w-2xl space-y-8">
@@ -1447,23 +1636,23 @@ export function TerminalPane({
                 const timeStr = formatTurnClock(turn.createdAt);
                 const promptText = turn.fullPrompt || turn.prompt;
                 const persistedAnswer = turn.answer || '';
-                const persistedThought = turn.thought || '';
+                const persistedTimeline =
+                  turn.timeline && turn.timeline.length > 0
+                    ? turn.timeline
+                    : buildFallbackTimeline(turn.thought);
                 const isActiveStreamingTurn = isLast && isTurnActive;
                 const displayAnswer =
                   isActiveStreamingTurn && liveStreamText.length > persistedAnswer.length
                     ? liveStreamText
                     : persistedAnswer;
-                const displayThought =
-                  isActiveStreamingTurn && liveStreamThought.length > persistedThought.length
-                    ? liveStreamThought
-                    : persistedThought;
-                const isThoughtStreaming =
-                  isActiveStreamingTurn && sessionStatus === 'running' && !displayAnswer;
-                const isGeneratingThisTurn =
+                const displayTimeline =
                   isActiveStreamingTurn &&
-                  sessionStatus === 'running' &&
-                  !displayAnswer &&
-                  !displayThought;
+                  activeLiveItems.length > 0 &&
+                  timelineWeight(activeLiveItems) >= timelineWeight(persistedTimeline)
+                    ? activeLiveItems
+                    : persistedTimeline;
+                const showSkeletonHere =
+                  isActiveStreamingTurn && loadingOwner === 'skeleton';
 
                 return (
                   <section
@@ -1489,17 +1678,21 @@ export function TerminalPane({
                       </div>
                     )}
 
-                    {/* AI response: collapsible thought chain (collapsed by default) + clean full-bleed result */}
+                    {/* AI response: unified collapsible process timeline (collapsed by default) + clean result */}
                     <div className="px-0.5">
-                      {displayThought && (
-                        <ThoughtBlock
-                          thought={displayThought}
+                      {displayTimeline.length > 0 && (
+                        <ProcessTimeline
+                          items={displayTimeline}
                           expanded={Boolean(expandedThoughts[turn.id])}
                           onToggle={() => toggleThought(turn.id)}
-                          isStreaming={isThoughtStreaming}
+                          isActive={isActiveStreamingTurn}
+                          isWaitingApproval={
+                            isActiveStreamingTurn && sessionStatus === 'waiting_approval'
+                          }
+                          hasAnswer={Boolean(displayAnswer)}
+                          showSpinner={isActiveStreamingTurn && loadingOwner === 'process'}
                         />
                       )}
-                      {isActiveStreamingTurn && <LiveToolCallsStrip toolCalls={liveToolCalls} />}
                       {displayAnswer ? (
                         <>
                           <MarkdownView
@@ -1510,11 +1703,13 @@ export function TerminalPane({
                             onOpenLocalHref={onOpenLocalHref}
                           />
 
-                          {/* Show compact warm shimmer bar while streaming; show quiet copy/time footer once settled */}
-                          {isActiveStreamingTurn && sessionStatus === 'running' ? (
-                            <div className="mt-2">
-                              <ResponseSkeleton compact />
-                            </div>
+                          {/* Show compact loader only when skeleton owns loading; show quiet copy/time footer once settled */}
+                          {isActiveStreamingTurn ? (
+                            showSkeletonHere ? (
+                              <div className="mt-2">
+                                <ResponseSkeleton compact />
+                              </div>
+                            ) : null
                           ) : (
                             <div className="mt-3 flex items-center gap-3">
                               <button
@@ -1559,7 +1754,7 @@ export function TerminalPane({
                             </div>
                           )}
                         </>
-                      ) : isGeneratingThisTurn ? (
+                      ) : showSkeletonHere ? (
                         <ResponseSkeleton />
                       ) : turn.preview ? (
                         <p
@@ -1574,7 +1769,7 @@ export function TerminalPane({
                 );
               })}
 
-              {/* Optimistic latest user turn before transcript flushes + live streaming thought & text */}
+              {/* Optimistic latest user turn before transcript flushes + unified live process timeline & text */}
               {showOptimisticTurn && optimisticPrompt && (
                 <section className="space-y-4">
                   <div className="flex justify-end">
@@ -1589,15 +1784,17 @@ export function TerminalPane({
                     </div>
                   </div>
                   <div className="px-0.5">
-                    {liveStreamThought && (
-                      <ThoughtBlock
-                        thought={liveStreamThought}
+                    {activeLiveItems.length > 0 && (
+                      <ProcessTimeline
+                        items={activeLiveItems}
                         expanded={Boolean(expandedThoughts['__optimistic__'])}
                         onToggle={() => toggleThought('__optimistic__')}
-                        isStreaming={sessionStatus === 'running' && !liveStreamText}
+                        isActive={isTurnActive}
+                        isWaitingApproval={sessionStatus === 'waiting_approval'}
+                        hasAnswer={Boolean(liveStreamText)}
+                        showSpinner={loadingOwner === 'process'}
                       />
                     )}
-                    {isTurnActive && <LiveToolCallsStrip toolCalls={liveToolCalls} />}
                     {liveStreamText && (
                       <MarkdownView
                         content={liveStreamText}
@@ -1607,7 +1804,7 @@ export function TerminalPane({
                         onOpenLocalHref={onOpenLocalHref}
                       />
                     )}
-                    {sessionStatus === 'running' && (liveStreamText || !liveStreamThought) && (
+                    {loadingOwner === 'skeleton' && (
                       <div className={liveStreamText ? 'mt-2' : ''}>
                         <ResponseSkeleton compact={Boolean(liveStreamText)} />
                       </div>
@@ -1638,12 +1835,13 @@ export function TerminalPane({
         )}
         </div>
 
-        {/* Single Bottom-Docked Todo List (sits cleanly above Queue / Approval / Question / Composer) */}
+        {/* Single Bottom-Docked Todo List (auto-dismisses 1.5s after all steps complete) */}
         {showBottomTodo && bottomTodoSteps && (
           <div className="shrink-0 px-3 pb-2 pt-1">
             <TodoChecklistBlock
               steps={bottomTodoSteps}
               expanded={bottomTodoExpanded}
+              showSpinner={loadingOwner === 'todo'}
               onToggle={() => {
                 suppressResizeScrollUntilRef.current = performance.now() + 260;
                 setBottomTodoExpanded((v) => !v);
@@ -1655,8 +1853,7 @@ export function TerminalPane({
           </div>
         )}
         </div>
-        );
-      })()}
+      )}
 
       {/* Moshi-style Right-Side Answer Jump Short-Bars (only shown when >= 2 turns to jump between) */}
       {visibleTurns.length >= 2 && (

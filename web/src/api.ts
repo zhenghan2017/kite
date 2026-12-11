@@ -208,6 +208,7 @@ export const api = {
         liveStep: string;
         toolCalls: import('./types').LiveToolCall[];
         steps?: import('./types').TodoStep[];
+        timeline?: import('./types').ProcessTimelineItem[];
         usage: { used: number; size: number } | null;
       } | null;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/turns`),

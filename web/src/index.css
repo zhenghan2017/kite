@@ -117,16 +117,3 @@ body {
 .animate-fade-in {
   animation: kite-fade-in 180ms ease-out both;
 }
-
-@keyframes kite-spinner-fade {
-  0% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0.14;
-  }
-}
-
-.kite-spinner-spoke {
-  animation: kite-spinner-fade 0.9s linear infinite;
-}
