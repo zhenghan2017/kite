@@ -1,0 +1,132 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+:root {
+  --kite-bg: #000000;
+  --kite-surface: #1c1c1e;
+  --kite-surface-2: #2c2c2e;
+  --kite-bar: rgba(22, 22, 24, 0.86);
+  --kite-terminal: #0b0b0d;
+  --kite-border: rgba(255, 255, 255, 0.1);
+  --kite-border-strong: rgba(255, 255, 255, 0.18);
+  --kite-text: #ffffff;
+  --kite-text-secondary: rgba(235, 235, 245, 0.65);
+  --kite-muted: #8e8e93;
+  --kite-accent: #0a84ff;
+  --kite-accent-fg: #ffffff;
+  --kite-accent-soft: rgba(10, 132, 255, 0.16);
+  --kite-green: #30d158;
+  --kite-warn: #ff9f0a;
+  --kite-warn-soft: rgba(255, 159, 10, 0.14);
+  --kite-danger: #ff453a;
+  --kite-danger-soft: rgba(255, 69, 58, 0.14);
+  --kite-fill-selected: rgba(255, 255, 255, 0.08);
+}
+
+html,
+body {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--kite-bg);
+  color: var(--kite-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+
+#root {
+  height: var(--kite-app-height, 100%);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+/* Safe area utilities for iPhone notch & home indicator */
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top), 8px);
+}
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 8px);
+}
+.pb-safe-tight {
+  padding-bottom: max(calc(env(safe-area-inset-bottom) - 22px), 6px);
+}
+[data-kb-open="true"] .pb-safe-tight {
+  padding-bottom: 6px;
+}
+
+/* Hide scrollbars cleanly for horizontal key strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* xterm smooth touch scrolling & compact padding (extra right inset for turn jump rail) */
+.xterm {
+  height: 100%;
+  padding: 8px 22px 4px 10px;
+}
+.xterm-viewport {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kite-border-strong) transparent;
+}
+
+@keyframes kite-slide-in-left {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kite-slide-in-right {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kite-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-slide-in-left {
+  animation: kite-slide-in-left 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-slide-in-right {
+  animation: kite-slide-in-right 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fade-in {
+  animation: kite-fade-in 180ms ease-out both;
+}
+
+@keyframes kite-spinner-fade {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.14;
+  }
+}
+
+.kite-spinner-spoke {
+  animation: kite-spinner-fade 0.9s linear infinite;
+}

@@ -1,0 +1,28 @@
+{
+  "name": "kite",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Self-hosted mobile terminal & AI agent approval deck inspired by Moshi",
+  "scripts": {
+    "postinstall": "chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper 2>/dev/null || true",
+    "dev": "node --watch server/index.mjs",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "start": "node server/index.mjs",
+    "install-hooks": "node hooks/install-hooks.mjs",
+    "uninstall-hooks": "node hooks/install-hooks.mjs --uninstall",
+    "install-service": "node scripts/service.mjs",
+    "uninstall-service": "node scripts/service.mjs --uninstall",
+    "doctor": "node scripts/doctor.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "node-pty": "^1.0.0",
+    "qrcode-terminal": "^0.12.0",
+    "web-push": "^3.6.7",
+    "ws": "^8.18.0"
+  }
+}
