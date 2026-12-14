@@ -4,7 +4,19 @@
 
 **Kite** 是一个运行在你本机 Mac 上的**自托管移动端 AI Agent 控制台与终端 PWA**（灵感来自 Moshi），专为 **Antigravity (`agy`)** 与 `tmux` 打造，同时也兼容 Claude Code、Codex 及普通 Shell 会话。
 
-让你在离开电脑时，直接用 iPhone 完成对话阅读、思维链查看、危险操作锁屏审批、多模态产物预览与终端接管——**无需云服务器、无需公网端口暴露、无需苹果开发者年费**。
+让你在离开电脑时，直接用 iPhone 完成对话阅读、思维链查看、危险操作锁屏审批、原生问答交互、多模态产物预览与终端接管——**无需云服务器、无需公网端口暴露、无需苹果开发者年费**。
+
+---
+
+## 界面预览
+
+| 阅读器模式与实时终端（`xterm.js` 接管 `tmux`） |
+| :---: |
+| ![阅读器模式与实时终端](./docs/assets/kite-ui-main.png) |
+
+| 原生问答卡片（`ask_question`）与模型切换 | 多会话侧边栏与审批推送设置 |
+| :---: | :---: |
+| ![原生问答卡片与模型切换](./docs/assets/kite-ui-controls.png) | ![多会话侧边栏与设置页](./docs/assets/kite-ui-workspace.png) |
 
 ---
 
@@ -27,56 +39,31 @@
 
 ## 核心特性
 
-- **原生流式对话（ACP）与思维链分离**：
+- **原生流式对话（ACP）与过程时间线折叠**：
   - 直连 `agy acp --stdio`，通过 WebSocket 零轮询逐 token 推送回答、工具调用进度与模型思考过程。
-  - **思维链（Thinking）与最终结果分离展示**：思维链默认收起保持界面清爽，点击即可随时展开/收起；刷新或重连后自动从本地 transcript 恢复历史思维链与回答。
+  - **统一过程时间线**：思维链（Thinking）与工具执行步骤收拢为默认折叠的过程时间线，保持主对话清爽，点击随时展开；刷新或重连后自动从本地 transcript 恢复历史内容。
 - **双模式架构 & 一键终端接管**：
   - 默认提供流畅的移动端阅读器视图（Reader Mode），支持 Markdown、代码复制、右侧快速跳转导轨。
   - 支持随时一键将 ACP 对话无损移交至 `tmux` 终端（`agy --resume`），或直接操作任意 `tmux` 会话；采用独立的 grouped viewer session 挂载 PTY，**不会抢占或挤压 Mac 本机终端窗口尺寸**。
   - 类 Mosh 的秒开恢复体验：锁屏、切后台或 Wi-Fi ↔ 5G 切换后自动重连并恢复带色彩的终端快照。
-- **iOS 锁屏通知与远程审批**：
-  - 支持三种审批策略：`smart`（默认，仅拦截高危命令与沙箱绕过）、`always`（每次写入/执行均审批）、`off`（关闭）。
+- **iOS 锁屏通知、远程审批与原生问答**：
+  - 支持三种审批策略：`smart`（默认，仅拦截高危命令与沙箱绕过）、`always`（每次写入/执行均审批）、`off`（仅完工通知）。
   - 手机端可一键选择「允许一次 / 本对话始终允许该规则 / 本对话全部允许 / 拒绝」。
-  - 任务完成、执行出错或 Agent 发起 `ask_question` 询问时自动发送 iOS 锁屏推送。
-- **Tailscale 身份免密认证**：
+  - 原生接入 `ask_question` 问答抽屉（单选/多选卡片），与任务完成、执行出错一样自动触发高优先级 iOS 锁屏推送。
+- **Tailscale 身份免密认证与 Egern 分流兼容**：
   - 自动校验本机 Tailscale Serve 注入的 `Tailscale-User-Login` 身份头，同一 Tailscale 账号下的手机可直接免 Token 访问；同时保留随机高强度 Access Token 与扫码登录作为后备。
+  - iPhone 端支持配合 **Egern** 统一托管 Tailscale 与日常代理分流，不再需要来回切换系统 VPN。
 - **完整移动端工作台能力**：
-  - 在线切换模型与执行模式（`default` / `accept-edits` / `auto` / `plan`）、查看模型额度。
-  - 自动发现并预览对话产物（图片、Markdown、源码、PDF、音视频），支持手机端上传文件/图片给 Agent。
-  - 内置工作区 Git Diff 查看、追问消息队列（当前轮结束后自动派发下一条）、历史对话 `/resume` 检索。
+  - 底部单栏任务清单（Todo List），自动与追问队列、审批与问答卡片避让，全部完成后自动收起。
+  - 在线切换模型、思考强度与执行模式（`default` / `accept-edits` / `auto` / `plan`）、查看模型额度。
+  - 正文内本地文件与图片可直接点击查看，长图按屏宽原分辨率滚动浏览；支持手机端上传文件/图片给 Agent。
+  - 内置工作区 Git Diff 查看（已 `git commit` 的文件自动从改动列表移除）、追问消息队列、历史对话 `/resume` 检索与 PWA 一键强制刷新页面。
 
 ---
 
 ## 技术方案与系统架构
 
-```mermaid
-flowchart LR
-  subgraph Phone["iPhone / Mobile Client"]
-    PWA["React 19 PWA\nReader + xterm.js + SW"]
-    APNs["iOS Web Push\nLock-Screen Alerts"]
-  end
-
-  subgraph Net["Tailscale Private Tailnet (WireGuard)"]
-    Serve["Tailscale Serve\nAuto HTTPS + Identity Header"]
-  end
-
-  subgraph Mac["Local Mac (127.0.0.1:5656)"]
-    Server["Kite Server\nNode.js + Express + ws"]
-    ACP["ACP Engine\nagy acp --stdio (JSON-RPC)"]
-    TMUX["tmux + node-pty\nGrouped Viewer Sessions"]
-    Hooks["agy Lifecycle Hooks\nPreToolUse / Stop / ..."]
-    LocalData["Local Storage\n~/.kite/ & agy transcripts"]
-  end
-
-  PWA <-->|"HTTPS + WSS"| Serve
-  Serve <-->|"Loopback Proxy"| Server
-  Server -->|"VAPID Web Push"| APNs
-  APNs -.->|"Tap Notification"| PWA
-  Server <-->|"stdin/stdout JSON-RPC"| ACP
-  Server <-->|"PTY & capture-pane"| TMUX
-  Hooks -->|"localhost HTTP Long-Poll"| Server
-  Server <--> LocalData
-```
+![Kite 三层技术架构图（应用层 / 网络传输层 / 本地运行与数据层）](./docs/assets/kite-arch-excalidraw.png)
 
 ### 分层技术栈
 
@@ -159,6 +146,14 @@ https://<your-mac>.<your-tailnet>.ts.net (tailnet only)
 ```
 
 > 如需关闭或重置暴露配置，随时可运行：`tailscale serve reset`。
+
+### 进阶：解决 iPhone 上 Tailscale 与代理软件的 VPN 冲突（Egern 分流）
+
+iOS 系统同一时间只允许激活一个 VPN 槽位，如果日常同时使用代理工具和 Tailscale App，来回切换会比较麻烦。
+
+推荐在 iPhone 端使用 **Egern** 统一托管流量分发：
+- 在 Egern 中配置 Tailscale / WireGuard 节点，并将 `*.ts.net` 与 Tailnet 内网网段（`100.64.0.0/10`）按规则分流至 Tailscale 隧道；
+- 其余日常流量继续走常规代理或直连，无需卸载或反复切换官方 Tailscale VPN，手机后台随时可直连家里 Mac 并稳定接收锁屏通知。
 
 ---
 
