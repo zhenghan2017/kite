@@ -110,11 +110,15 @@ tailscale status
 > sudo ln -sf /Applications/Tailscale.app/Contents/MacOS/Tailscale /usr/local/bin/tailscale
 > ```
 
-### 第 2 步：在 iPhone 上安装并登录 Tailscale
+### 第 2 步：在 iPhone 上安装 Egern 并接入 Tailnet（推荐，无需装官方 Tailscale App）
 
-1. 在 iPhone App Store 搜索并安装 **Tailscale**。
-2. 使用与 Mac **完全相同的账号**登录同一个 Tailnet。
-3. 打开 Tailscale App 顶部的连接开关，按提示允许添加 VPN 配置。
+由于 iOS 系统同一时间只允许激活一个 VPN 槽位，直接装官方 Tailscale App 会和日常代理软件冲突。**推荐直接在 iPhone 上使用 Egern 接入 Tailnet 并统一分流，跳过官方 Tailscale App**：
+
+1. 在 iPhone 上安装 **Egern**。
+2. 在 Egern 中添加你的 Tailscale 账号 / WireGuard 配置，加入与 Mac 相同的 Tailnet。
+3. 在分流规则中将 `*.ts.net` 以及 Tailnet 内网网段（`100.64.0.0/10`）指向 Tailscale 策略，其余日常流量继续走常规代理或直连，无需再手动切换 VPN。
+
+> 如果手机上平时不使用其他代理工具，也可以直接安装官方 Tailscale App 并登录同一账号。
 
 ### 第 3 步：在 Tailscale 控制台开启 MagicDNS 与 HTTPS（仅需一次）
 
@@ -147,14 +151,6 @@ https://<your-mac>.<your-tailnet>.ts.net (tailnet only)
 
 > 如需关闭或重置暴露配置，随时可运行：`tailscale serve reset`。
 
-### 进阶：解决 iPhone 上 Tailscale 与代理软件的 VPN 冲突（Egern 分流）
-
-iOS 系统同一时间只允许激活一个 VPN 槽位，如果日常同时使用代理工具和 Tailscale App，来回切换会比较麻烦。
-
-推荐在 iPhone 端使用 **Egern** 统一托管流量分发：
-- 在 Egern 中配置 Tailscale / WireGuard 节点，并将 `*.ts.net` 与 Tailnet 内网网段（`100.64.0.0/10`）按规则分流至 Tailscale 隧道；
-- 其余日常流量继续走常规代理或直连，无需卸载或反复切换官方 Tailscale VPN，手机后台随时可直连家里 Mac 并稳定接收锁屏通知。
-
 ---
 
 ## 快速开始
@@ -164,7 +160,7 @@ iOS 系统同一时间只允许激活一个 VPN 槽位，如果日常同时使�
 - **macOS**（已安装 Node.js >= 20）
 - **`tmux`**：`brew install tmux`
 - **Antigravity CLI (`agy`)**：已登录并可在终端正常执行 `agy`
-- **Tailscale**：按上方指南完成 Mac 与 iPhone 连接并启用 HTTPS
+- **Tailscale + Egern**：Mac 端安装 Tailscale 并启用 HTTPS，iPhone 端通过 **Egern** 接入 Tailnet（或使用官方 Tailscale App）
 
 ### 安装与启动
 
@@ -217,7 +213,7 @@ npm run uninstall-hooks
 
 ## iPhone 端配置（添加到主屏幕 & 开启锁屏推送）
 
-1. 确认 Mac 和 iPhone 的 **Tailscale** 均处于已连接状态。
+1. 确认 Mac 端 **Tailscale** 已连接，且 iPhone 端 **Egern**（或官方 Tailscale）已开启并接入同一 Tailnet。
 2. 在 iPhone 上扫描 `npm start` 打印的二维码，或在 **Safari** 中直接打开你的 `https://<your-mac>.<your-tailnet>.ts.net` 地址。
    - 同一 Tailscale 账号下会自动完成身份认证；若首次需要凭证，扫码链接已自动携带登录 Token。
 3. 点击 Safari 底部 **分享** 按钮 → 选择 **添加到主屏幕（Add to Home Screen）**。
