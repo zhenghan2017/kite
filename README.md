@@ -256,6 +256,11 @@ kite/
 
 ---
 
+## 友情链接
+LINUX DO — Where possible begins. 真诚、友善、团结、专业，共建你我引以为荣之社区。
+
+---
+
 ## 开源协议
 
 本项目基于 [MIT License](./LICENSE) 开源。
